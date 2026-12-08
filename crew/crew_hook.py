@@ -202,6 +202,15 @@ def regen_index(name, d):
     return list(files.keys())
 
 
+def _test_checklists(d):
+    """Test checklist files of a TESTS/ folder: top-level `.md`, INDEX/README and `_*` templates
+    excluded. Single rule shared by the TESTS_DONE archiver and `/crew-status`."""
+    if not d.exists():
+        return []
+    return sorted(f for f in d.glob("*.md")
+                  if f.name not in ("INDEX.md", "README.md") and not f.name.startswith("_"))
+
+
 def process_completed_tests():
     """Checks the test files in TESTS/IA/. If they are fully checked
     ([x] present, 0 [ ]), moves them to CLAUDE_CONTEXT/TESTS_DONE/."""
@@ -210,9 +219,7 @@ def process_completed_tests():
     moved = []
     ia_dir = DIRS["TESTS/IA"]
     if ia_dir.exists():
-        for f in ia_dir.glob("*.md"):
-            if f.name in ("INDEX.md", "README.md") or f.name.startswith("_"):
-                continue
+        for f in _test_checklists(ia_dir):
             content = f.read_text(encoding="utf-8")
             if "[ ]" not in content and ("[x]" in content.lower() or "[X]" in content):
                 # Use replace() to overwrite if the file already exists
@@ -2247,7 +2254,8 @@ def crew_status():
             hit = _zones_overlap(a, b)
             if hit:
                 overlaps.append({"batches": [_batch_key(a["header"]), _batch_key(b["header"])], "paths": list(hit)})
-    tests = [{"file": f, "unchecked": u} for f, u, _ in _checkbox_counts(DIRS["TESTS/IA"]) if u]
+    ia = _checkbox_counts(DIRS["TESTS/IA"])
+    tests = [{"file": f, "unchecked": u} for f, u, _ in ia if u]
     r = {
         "active_batches": [{"name": _batch_key(s["header"]), "zone": sorted(s["zone_paths"])} for s in active],
         "zone_overlaps": overlaps,
@@ -2257,7 +2265,7 @@ def crew_status():
         "todo_orphans": [t for t in _task_names(DIRS["TODO"]) if find_section_for(t, sections) is None],
         "bootstrap_pending": (ROOT / "check_placeholders.py").exists(),
         "orphan_worktrees": _orphan_worktrees(load_locks()),
-        "never_ticked": _never_ticked(),
+        "never_ticked": _never_ticked(ia),
     }
     r["placeholders"] = _scan_placeholders() if r["bootstrap_pending"] else None
     r["report"] = _status_report(r)
@@ -2267,43 +2275,34 @@ def crew_status():
 # Never-ticked guard of /crew-status: suggest `light` when unticked boxes under
 # crew/TESTS/{IA,DEV} exceed this multiple of the ticked ones (strict, validated with the user).
 NEVER_TICKED_RATIO = 2
-# Tolerates a bullet and bold/code markup (`**Level:** light`, ``Level: `light` ``): a missed level
-# would read as None = `full` and fire the suggestion at `light`.
-_POLICY_LEVEL_RE = re.compile(
-    r"^[ 	]*(?:[-*][ 	]+)?\**(?:Level|Niveau)[ 	]*\**[ 	]*:[ 	]*\**[ 	]*`?(\w+)", re.MULTILINE)
+# Markdown emphasis/code marks are stripped before matching (`**Level:** light`, ``Level: `light` ``):
+# a missed level would read as None = `full` and fire the suggestion at `light`.
+_POLICY_LEVEL_RE = re.compile(r"^\s*(?:[-*]\s+)?(?:Level|Niveau)\s*:\s*(\w+)", re.MULTILINE)
 
 
 def _tests_policy_level():
     """`Level:` (legacy `Niveau :`) of TESTS_POLICY.md, lowercased; None if missing/unreadable."""
-    try:
-        m = _POLICY_LEVEL_RE.search((CTX / "TESTS_POLICY.md").read_text(encoding="utf-8"))
-    except Exception:
-        return None
+    m = _POLICY_LEVEL_RE.search(re.sub(r"[*_`]", "", _read_task(CTX / "TESTS_POLICY.md")))
     return m.group(1).lower() if m else None
 
 
 def _checkbox_counts(d):
-    """[(path relative to d, unticked, ticked)] for every checklist `.md` under d (recursive,
-    INDEX/README skipped). Tolerant: undecodable bytes replaced, unreadable files skipped."""
+    """[(file name, unticked, ticked)] for every test checklist of d (see _test_checklists)."""
     out = []
-    for f in sorted(d.rglob("*.md")) if d.exists() else []:
-        if f.name in ("INDEX.md", "README.md"):
-            continue
-        try:
-            marks = _CHECKBOX_RE.findall(f.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
+    for f in _test_checklists(d):
+        marks = _CHECKBOX_RE.findall(_read_task(f))
         unticked = marks.count(" ")
-        out.append((f.relative_to(d).as_posix(), unticked, len(marks) - unticked))
+        out.append((f.name, unticked, len(marks) - unticked))
     return out
 
 
-def _never_ticked():
+def _never_ticked(ia_counts):
     """{unticked, ticked} when unticked > NEVER_TICKED_RATIO x ticked, else None. Only at level
-    `full` (or no readable level: historical `full` behavior), never at `light`/`none`."""
+    `full` (or no readable level: historical `full` behavior), never at `light`/`none`.
+    `ia_counts`: _checkbox_counts of TESTS/IA, already computed by crew_status."""
     if _tests_policy_level() not in (None, "full"):
         return None
-    counts = [c for key in ("TESTS/IA", "TESTS/DEV") for c in _checkbox_counts(DIRS[key])]
+    counts = ia_counts + _checkbox_counts(DIRS["TESTS/DEV"])
     unticked, ticked = sum(c[1] for c in counts), sum(c[2] for c in counts)
     return {"unticked": unticked, "ticked": ticked} if unticked > NEVER_TICKED_RATIO * ticked else None
 
@@ -2358,12 +2357,12 @@ def _status_report(r):
         lines.append("TODO not in CLAUDE_BATCH.md: " + ", ".join(r["todo_orphans"])
                      + " -> `/crew-new-task` or `manager` to classify")
     if r["bootstrap_pending"]:
-        if r.get("placeholders"):
+        if r["placeholders"]:
             lines += ["Scaffold not initialized (unresolved `<...>` placeholders) -> `/crew-init`:", "```",
                       *r["placeholders"], "```"]
         else:
             lines.append("Bootstrap check: no placeholder left.")
-    nt = r.get("never_ticked")
+    nt = r["never_ticked"]
     if nt:
         lines.append(f"{nt['unticked']} boxes never ticked ({nt['ticked']} ticked): "
                      "switch to `light` in `TESTS_POLICY.md`?")

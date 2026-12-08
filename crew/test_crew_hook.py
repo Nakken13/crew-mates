@@ -2027,11 +2027,15 @@ def test_placeholder_scan_matches_scaffold_script(script):
     assert consts["ALLOWLIST"] == h._PLACEHOLDER_ALLOW
 
 
-@pytest.mark.parametrize("line", ["Level: `light`", "**Level:** light", "- Level: none"])
-def test_policy_level_tolerates_markdown_markup(repo, line):
+@pytest.mark.parametrize("text, expected", [
+    ("Level: `light`\n", "light"), ("**Level:** light\n", "light"), ("- Level: none\n", "none"),
+    ("﻿Level: light\n", "light"),  # BOM: still read, not taken for a missing level (= full)
+    ("(`Level:` and `Risky zones:` are read by the skills)\nLevel: none\n", "none"),  # template prose
+])
+def test_policy_level_tolerates_markdown_markup(repo, text, expected):
     root, dirs, ctx = repo
-    (ctx / "TESTS_POLICY.md").write_text(f"{line}\n", encoding="utf-8")
-    assert h._tests_policy_level() in ("light", "none")
+    (ctx / "TESTS_POLICY.md").write_text(text, encoding="utf-8")
+    assert h._tests_policy_level() == expected
 
 
 def test_status_tolerates_non_utf8_test_file(repo):
@@ -2041,28 +2045,26 @@ def test_status_tolerates_non_utf8_test_file(repo):
     assert r["tests_ia_unchecked"] == [{"file": "bad.md", "unchecked": 1}]
 
 
-def test_tests_ia_listing_and_never_ticked_count_the_same_files(repo):
+def test_status_counts_only_the_checklists_the_archiver_sees(repo):
+    """Same rule as process_completed_tests: top level only, `_*` templates excluded."""
     root, dirs, ctx = repo
+    _put(dirs, "TESTS/IA", "_template.md", "- [ ] a\n- [ ] b\n")
     (dirs["TESTS/IA"] / "sub").mkdir()
-    (dirs["TESTS/IA"] / "sub" / "nested.md").write_text("- [ ] u\n", encoding="utf-8")
+    _put(dirs, "TESTS/IA", "sub/nested.md", "- [ ] u\n")
     r = h.crew_status()
-    assert r["tests_ia_unchecked"] == [{"file": "sub/nested.md", "unchecked": 1}]
-    assert r["never_ticked"] == {"unticked": 1, "ticked": 0}
+    assert r["tests_ia_unchecked"] == []
+    assert r["never_ticked"] is None
 
 
 def _ticks(dirs, unticked, ticked, sub="TESTS/IA"):
-    (dirs[sub] / "t.md").write_text("- [ ] u\n" * unticked + "- [x] t\n" * ticked, encoding="utf-8")
-
-
-def test_never_ticked_ratio_is_named_constant():
-    assert h.NEVER_TICKED_RATIO == 2
+    _put(dirs, sub, "t.md", "- [ ] u\n" * unticked + "- [x] t\n" * ticked)
 
 
 def test_never_ticked_fires_above_ratio_at_full(repo):
     root, dirs, ctx = repo
     (ctx / "TESTS_POLICY.md").write_text("# P\nLevel: full\n", encoding="utf-8")
     _ticks(dirs, 5, 1, "TESTS/IA")
-    (dirs["TESTS/DEV"] / "d.md").write_text("- [ ] u\n- [x] t\n", encoding="utf-8")  # 6 vs 2 -> 6 > 4
+    _ticks(dirs, 1, 1, "TESTS/DEV")  # 6 vs 2 -> 6 > 2 x 2
     r = h.crew_status()
     assert r["never_ticked"] == {"unticked": 6, "ticked": 2}
     assert "6 boxes never ticked (2 ticked): switch to `light` in `TESTS_POLICY.md`?" in r["report"]
@@ -2071,31 +2073,23 @@ def test_never_ticked_fires_above_ratio_at_full(repo):
 def test_never_ticked_silent_at_exact_ratio(repo):
     root, dirs, ctx = repo
     (ctx / "TESTS_POLICY.md").write_text("Level: full\n", encoding="utf-8")
-    _ticks(dirs, 4, 2)
+    _ticks(dirs, 2 * h.NEVER_TICKED_RATIO, 2)
     r = h.crew_status()
     assert r["never_ticked"] is None
     assert "never ticked" not in r["report"]
 
 
-def test_never_ticked_missing_policy_behaves_as_full(repo):
+@pytest.mark.parametrize("policy, fires", [
+    (None, True),                 # missing file: historical `full`
+    ("Niveau : full", True),      # legacy key
+    ("Level: light", False), ("Level: none", False), ("Niveau : light", False),
+])
+def test_never_ticked_only_at_full(repo, policy, fires):
     root, dirs, ctx = repo
+    if policy:
+        (ctx / "TESTS_POLICY.md").write_text(f"{policy}\n", encoding="utf-8")
     _ticks(dirs, 3, 1)
-    assert h.crew_status()["never_ticked"] == {"unticked": 3, "ticked": 1}
-
-
-@pytest.mark.parametrize("line", ["Level: light", "Level: none", "Niveau : light"])
-def test_never_ticked_silent_below_full(repo, line):
-    root, dirs, ctx = repo
-    (ctx / "TESTS_POLICY.md").write_text(f"{line}\n", encoding="utf-8")
-    _ticks(dirs, 9, 0)
-    assert h.crew_status()["never_ticked"] is None
-
-
-def test_never_ticked_accepts_legacy_niveau_full(repo):
-    root, dirs, ctx = repo
-    (ctx / "TESTS_POLICY.md").write_text("Niveau : full\n", encoding="utf-8")
-    _ticks(dirs, 1, 0)
-    assert h.crew_status()["never_ticked"] == {"unticked": 1, "ticked": 0}
+    assert h.crew_status()["never_ticked"] == ({"unticked": 3, "ticked": 1} if fires else None)
 
 
 def test_status_is_readonly(repo):
