@@ -2247,17 +2247,11 @@ def crew_status():
             hit = _zones_overlap(a, b)
             if hit:
                 overlaps.append({"batches": [_batch_key(a["header"]), _batch_key(b["header"])], "paths": list(hit)})
-    tests = []
-    for f in sorted(DIRS["TESTS/IA"].glob("*.md")) if DIRS["TESTS/IA"].exists() else []:
-        if f.name in ("INDEX.md", "README.md"):
-            continue
-        n = sum(1 for m in _CHECKBOX_RE.findall(f.read_text(encoding="utf-8")) if m == " ")
-        if n:
-            tests.append({"file": f.name, "unchecked": n})
+    tests = [{"file": f, "unchecked": u} for f, u, _ in _checkbox_counts(DIRS["TESTS/IA"]) if u]
     r = {
         "active_batches": [{"name": _batch_key(s["header"]), "zone": sorted(s["zone_paths"])} for s in active],
         "zone_overlaps": overlaps,
-        "current": [{"slug": r[0], "done": r[2], "total": r[3]} for r in current],
+        "current": [{"slug": row[0], "done": row[2], "total": row[3]} for row in current],
         "paused": paused,
         "tests_ia_unchecked": tests,
         "todo_orphans": [t for t in _task_names(DIRS["TODO"]) if find_section_for(t, sections) is None],
@@ -2273,7 +2267,10 @@ def crew_status():
 # Never-ticked guard of /crew-status: suggest `light` when unticked boxes under
 # crew/TESTS/{IA,DEV} exceed this multiple of the ticked ones (strict, validated with the user).
 NEVER_TICKED_RATIO = 2
-_POLICY_LEVEL_RE = re.compile(r"^\s*(?:Level|Niveau)\s*:\s*(\w+)", re.MULTILINE)
+# Tolerates a bullet and bold/code markup (`**Level:** light`, ``Level: `light` ``): a missed level
+# would read as None = `full` and fire the suggestion at `light`.
+_POLICY_LEVEL_RE = re.compile(
+    r"^[ 	]*(?:[-*][ 	]+)?\**(?:Level|Niveau)[ 	]*\**[ 	]*:[ 	]*\**[ 	]*`?(\w+)", re.MULTILINE)
 
 
 def _tests_policy_level():
@@ -2285,22 +2282,29 @@ def _tests_policy_level():
     return m.group(1).lower() if m else None
 
 
+def _checkbox_counts(d):
+    """[(path relative to d, unticked, ticked)] for every checklist `.md` under d (recursive,
+    INDEX/README skipped). Tolerant: undecodable bytes replaced, unreadable files skipped."""
+    out = []
+    for f in sorted(d.rglob("*.md")) if d.exists() else []:
+        if f.name in ("INDEX.md", "README.md"):
+            continue
+        try:
+            marks = _CHECKBOX_RE.findall(f.read_text(encoding="utf-8", errors="replace"))
+        except OSError:
+            continue
+        unticked = marks.count(" ")
+        out.append((f.relative_to(d).as_posix(), unticked, len(marks) - unticked))
+    return out
+
+
 def _never_ticked():
     """{unticked, ticked} when unticked > NEVER_TICKED_RATIO x ticked, else None. Only at level
     `full` (or no readable level: historical `full` behavior), never at `light`/`none`."""
     if _tests_policy_level() not in (None, "full"):
         return None
-    unticked = ticked = 0
-    for key in ("TESTS/IA", "TESTS/DEV"):
-        d = DIRS[key]
-        for f in sorted(d.rglob("*.md")) if d.exists() else []:
-            if f.name in ("INDEX.md", "README.md"):
-                continue
-            for m in _CHECKBOX_RE.findall(f.read_text(encoding="utf-8", errors="replace")):
-                if m == " ":
-                    unticked += 1
-                else:
-                    ticked += 1
+    counts = [c for key in ("TESTS/IA", "TESTS/DEV") for c in _checkbox_counts(DIRS[key])]
+    unticked, ticked = sum(c[1] for c in counts), sum(c[2] for c in counts)
     return {"unticked": unticked, "ticked": ticked} if unticked > NEVER_TICKED_RATIO * ticked else None
 
 

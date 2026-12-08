@@ -2007,6 +2007,49 @@ def test_status_never_executes_repo_check_placeholders(repo):
     assert not (root / "PWNED").exists()
 
 
+@pytest.mark.parametrize("script", ["check_placeholders.py", "template/check_placeholders.py"])
+def test_placeholder_scan_matches_scaffold_script(script):
+    """The in-process scan copies the scaffold script's rules: read them by AST (never run it)."""
+    import ast
+    src = (pathlib.Path(h.__file__).resolve().parent.parent / script).read_text(encoding="utf-8")
+    consts = {}
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            v = node.value
+            if isinstance(v, ast.Call):  # re.compile(r"...")
+                v = v.args[0]
+            try:
+                consts[node.targets[0].id] = ast.literal_eval(v)
+            except ValueError:
+                pass
+    assert tuple(consts["TARGETS"]) == h._PLACEHOLDER_TARGETS
+    assert consts["PLACEHOLDER"] == h._PLACEHOLDER_RE.pattern
+    assert consts["ALLOWLIST"] == h._PLACEHOLDER_ALLOW
+
+
+@pytest.mark.parametrize("line", ["Level: `light`", "**Level:** light", "- Level: none"])
+def test_policy_level_tolerates_markdown_markup(repo, line):
+    root, dirs, ctx = repo
+    (ctx / "TESTS_POLICY.md").write_text(f"{line}\n", encoding="utf-8")
+    assert h._tests_policy_level() in ("light", "none")
+
+
+def test_status_tolerates_non_utf8_test_file(repo):
+    root, dirs, ctx = repo
+    (dirs["TESTS/IA"] / "bad.md").write_bytes(b"- [ ] caf\xe9\n")
+    r = h.crew_status()
+    assert r["tests_ia_unchecked"] == [{"file": "bad.md", "unchecked": 1}]
+
+
+def test_tests_ia_listing_and_never_ticked_count_the_same_files(repo):
+    root, dirs, ctx = repo
+    (dirs["TESTS/IA"] / "sub").mkdir()
+    (dirs["TESTS/IA"] / "sub" / "nested.md").write_text("- [ ] u\n", encoding="utf-8")
+    r = h.crew_status()
+    assert r["tests_ia_unchecked"] == [{"file": "sub/nested.md", "unchecked": 1}]
+    assert r["never_ticked"] == {"unticked": 1, "ticked": 0}
+
+
 def _ticks(dirs, unticked, ticked, sub="TESTS/IA"):
     (dirs[sub] / "t.md").write_text("- [ ] u\n" * unticked + "- [x] t\n" * ticked, encoding="utf-8")
 
