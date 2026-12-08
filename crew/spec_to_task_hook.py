@@ -8,11 +8,22 @@ Idempotent: does nothing if the slug is already tracked (TODO, CURRENT_TASKS, PA
 history / its archive).
 """
 import json
+import os
 import re
 import sys
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+def _git_root(start):
+    """First git root (folder or worktree `.git` file) walking up from `start`.
+    A session launched in a subfolder (backend/, frontend/) must not create a
+    phantom `crew/` there: if no `.git` is found, `start` is returned as is."""
+    for candidate in (start, *start.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return start
+
+
+ROOT = _git_root(Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else Path(__file__).resolve().parent.parent
 SPECS_DIR = ROOT / "docs" / "superpowers" / "specs"
 CREW = ROOT / "crew"
 TODO = CREW / "TODO"

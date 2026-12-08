@@ -19,7 +19,7 @@ of every closure without pushing anything on the user's behalf.
 
 ## Pitfall: synchronized copies (plugin source repo)
 - Editing the root `CLAUDE.md` → copy it identically to `template/CLAUDE.md` **and** `~/.claude/templates/project-scaffold/`; check with `python scripts/dev/verify_plugin_package.py`.
-- Duplicated engine: `crew/crew_hook.py` ↔ `scripts/crew_hook.py` (only the `ROOT =` line differs), `crew/crew_update.py` ↔ `scripts/crew_update.py`, `.claude/{skills,agents}` ↔ `{skills,agents}/`: every edit goes in both.
+- Duplicated engine: the source is `crew/{crew_hook,spec_to_task_hook,crew_update}.py` and `.claude/{skills,agents}`; `scripts/*.py` and `{skills,agents}/` are generated mirrors, never hand-edited. Edit the source, then run `python scripts/dev/sync_engine.py` (`--check` and `verify_plugin_package.py` catch drift). The hooks are byte-identical: the `crew/` copy is also what `/crew-update` ships to legacy projects, so it keeps the git-root `ROOT` anchoring.
 - Tests: `python -m pytest crew/` and `claude plugin test .` (`npx vitest` alone fails: `claude-code/testing` not found).
 - `crew/` tracking data (TODO, CURRENT_TASKS, PAUSED, PROBLEMS, ICEBOX, TESTS, CLAUDE_BATCH.md, HISTORY.md) is gitignored: never in a worktree, work in the main checkout.
 

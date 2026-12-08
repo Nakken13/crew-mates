@@ -2665,3 +2665,16 @@ def test_lint_draft_not_in_progress_is_a_warning(repo, folder):
     _put(dirs, folder, "a1.md", _DRAFT)
     r = h.lint_crew()
     assert r["errors"] == [] and _codes(r["warnings"]) == [("draft", "a1.md")]
+
+
+# --- ROOT anchoring (crew/ copy is the one /crew-update ships to legacy projects) ---
+
+def test_root_anchors_on_git_root_when_project_dir_is_a_subfolder(tmp_path):
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "backend"
+    sub.mkdir()
+    here = pathlib.Path(__file__).resolve().parent
+    out = subprocess.run([sys.executable, "-c", "import crew_hook as h; print(h.ROOT)"],
+                         cwd=str(here), env={**__import__("os").environ, "CLAUDE_PROJECT_DIR": str(sub)},
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    assert pathlib.Path(out.stdout.strip()) == tmp_path

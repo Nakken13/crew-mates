@@ -2,7 +2,8 @@
 """Regenerate the packaged mirrors of the dogfood files.
 
 Source of truth (edit these)         ->  generated mirror (never edit by hand)
-  crew/crew_hook.py                      scripts/crew_hook.py   (ROOT line swapped)
+  crew/crew_hook.py                      scripts/crew_hook.py
+  crew/spec_to_task_hook.py              scripts/spec_to_task_hook.py
   crew/crew_update.py                    scripts/crew_update.py
   .claude/skills/<name>/SKILL.md         skills/<name>/SKILL.md  (pairs listed in verify_plugin_package)
   .claude/agents/*.md                    agents/*.md
@@ -12,7 +13,6 @@ Usage:
   python scripts/dev/sync_engine.py --check    # exit 1 if any mirror drifted (CI / pre-commit)
 """
 import argparse
-import re
 import sys
 from pathlib import Path
 
@@ -20,28 +20,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import verify_plugin_package as vpp  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-# The only intended difference between the dogfood engine and the plugin one:
-# the plugin copy must resolve the *target* project through CLAUDE_PROJECT_DIR.
-_SRC_ROOT_RE = re.compile(
-    r'^ROOT = pathlib\.Path\(os\.environ\.get\("CLAUDE_PROJECT_DIR"\) '
-    r'or pathlib\.Path\(__file__\)\.resolve\(\)\.parent\.parent\)(?P<tail>.*)$',
-    re.M,
-)
-PLUGIN_ROOT_LINE = (
-    'ROOT = _git_root(pathlib.Path(os.environ["CLAUDE_PROJECT_DIR"])) '
-    'if os.environ.get("CLAUDE_PROJECT_DIR") '
-    "else pathlib.Path(__file__).resolve().parent.parent"
-)
-
-
-def derive_plugin_hook(src_text: str) -> str:
-    """crew/crew_hook.py -> scripts/crew_hook.py (same file, plugin ROOT line)."""
-    out, n = _SRC_ROOT_RE.subn(lambda m: PLUGIN_ROOT_LINE + m.group("tail"), src_text, count=1)
-    if n != 1:
-        raise ValueError("crew_hook.py: dogfood ROOT line not found; update sync_engine._SRC_ROOT_RE")
-    return out
-
 
 def _norm(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
@@ -51,16 +29,11 @@ def _planned(repo: Path) -> dict[str, bytes]:
     """{mirror path relative to repo (posix): expected LF content}."""
     plan: dict[str, bytes] = {}
 
-    def add(src_rel, dst_rel, transform=None):
+    def add(src_rel, dst_rel):
         src = repo / src_rel
-        if not src.exists():
-            return  # verify_plugin_package reports a missing source
-        data = _norm(src.read_bytes())
-        if transform:
-            data = transform(data.decode("utf-8")).encode("utf-8")
-        plan[dst_rel] = data
+        if src.exists():  # else verify_plugin_package reports a missing source
+            plan[dst_rel] = _norm(src.read_bytes())
 
-    add("crew/crew_hook.py", "scripts/crew_hook.py", derive_plugin_hook)
     for src_rel, dst_rel in vpp.CREW_SCRIPT_PAIRS + vpp.ENGINE_FILE_PAIRS:
         add(src_rel, dst_rel)
     agents = repo / ".claude" / "agents"

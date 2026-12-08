@@ -138,14 +138,8 @@ ENGINE_FILE_PAIRS = [
     (".claude/skills/ux-intuitive/references/emotional-design.md", "skills/ux-intuitive/references/emotional-design.md"),
     # Personas (.claude/agents/*.md <-> agents/*.md) are compared by glob in
     # check_engine_files_copied, so adding one needs no entry here.
-    # crew/crew_hook.py and crew/spec_to_task_hook.py are intentionally
-    # excluded: the plugin-distributed copies under scripts/ must resolve
-    # the target project's directory via CLAUDE_PROJECT_DIR (see Fix 1 /
-    # check_scripts_resolve_project_dir), which this repo's own dogfood
-    # copies under crew/ do not need and must not gain (they stay
-    # byte-identical to before this branch, per repo policy). So the two
-    # copies diverge by design and are no longer compared byte-for-byte
-    # here.
+    # crew/crew_hook.py and crew/spec_to_task_hook.py are byte-compared in
+    # CREW_SCRIPT_PAIRS below.
 ]
 
 
@@ -180,10 +174,13 @@ def check_engine_files_copied(repo_root: Path) -> list[str]:
     return problems
 
 
-# Unlike crew_hook.py/spec_to_task_hook.py (excluded above), crew_update.py
-# takes project_root/source_root as explicit CLI args — no CLAUDE_PROJECT_DIR
-# resolution needed — so the crew/ and scripts/ copies must stay byte-identical.
+# crew/ (source, also what /crew-update ships to legacy/migrate projects) and
+# scripts/ (what the plugin runs) must stay byte-identical: both hooks anchor
+# ROOT on the git root of CLAUDE_PROJECT_DIR, so one copy serves both uses.
+# Regenerate the mirrors with: python scripts/dev/sync_engine.py
 CREW_SCRIPT_PAIRS = [
+    ("crew/crew_hook.py", "scripts/crew_hook.py"),
+    ("crew/spec_to_task_hook.py", "scripts/spec_to_task_hook.py"),
     ("crew/crew_update.py", "scripts/crew_update.py"),
 ]
 
@@ -200,14 +197,6 @@ def check_crew_scripts_copied(repo_root: Path) -> list[str]:
         elif not _content_equal(source, target):
             problems.append(f"content mismatch: {target} differs from {source}")
     return problems
-
-
-def check_plugin_hook_mirror(repo_root: Path) -> list[str]:
-    """scripts/crew_hook.py must be exactly crew/crew_hook.py with the plugin
-    ROOT line (the two used to be unguarded). Fix: python scripts/dev/sync_engine.py"""
-    import sync_engine
-    drift = [d for d in sync_engine.sync(repo_root, check=True) if d == "scripts/crew_hook.py"]
-    return [f"{d} drifted from crew/crew_hook.py (run: python scripts/dev/sync_engine.py)" for d in drift]
 
 
 def check_public_surface(repo_root: Path) -> list[str]:
@@ -336,49 +325,16 @@ def check_scripts_resolve_project_dir(repo_root: Path) -> list[str]:
     return problems
 
 
-def check_crew_hook_stays_in_sync(repo_root: Path) -> list[str]:
-    """crew/crew_hook.py and scripts/crew_hook.py intentionally differ on ONE
-    line only (ROOT resolution via CLAUDE_PROJECT_DIR, see
-    check_scripts_resolve_project_dir / ENGINE_FILE_PAIRS above). The rest
-    must stay identical — otherwise a fix applied to a single copy (e.g.
-    check_context_budget, task alerte-contexte-150k) could silently never
-    reach the other copy."""
-    problems = []
-    source = repo_root / "crew" / "crew_hook.py"
-    target = repo_root / "scripts" / "crew_hook.py"
-    if not source.exists() or not target.exists():
-        problems.append("crew/crew_hook.py or scripts/crew_hook.py missing — cannot verify sync")
-        return problems
-    source_lines = source.read_bytes().replace(b"\r\n", b"\n").split(b"\n")
-    target_lines = target.read_bytes().replace(b"\r\n", b"\n").split(b"\n")
-    if len(source_lines) != len(target_lines):
-        problems.append(
-            "crew/crew_hook.py and scripts/crew_hook.py have a different line "
-            "count — expected to diverge on exactly the ROOT-resolution line"
-        )
-        return problems
-    for i, (a, b) in enumerate(zip(source_lines, target_lines), start=1):
-        if a == b or (a.startswith(b"ROOT = ") and b.startswith(b"ROOT = ")):
-            continue
-        problems.append(
-            f"crew/crew_hook.py:{i} differs from scripts/crew_hook.py:{i} "
-            "outside the known ROOT-resolution line"
-        )
-    return problems
-
-
 CHECKS = [
     check_manifests,
     check_template_matches_source,
     check_engine_files_copied,
     check_crew_scripts_copied,
-    check_plugin_hook_mirror,
     check_public_surface,
     check_hooks_json,
     check_crew_init_is_plugin_native,
     check_readme_has_marketplace_install,
     check_scripts_resolve_project_dir,
-    check_crew_hook_stays_in_sync,
 ]
 
 

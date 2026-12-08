@@ -9,8 +9,7 @@ import sync_engine as se
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
-SRC_ROOT_LINE = 'ROOT = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or pathlib.Path(__file__).resolve().parent.parent)  # racine du projet'
-HOOK = "import os\nimport pathlib\n\ndef _git_root(s):\n    return s\n\n" + SRC_ROOT_LINE + "\nprint(ROOT)\n"
+HOOK = "import os\nprint('hook')\n"
 
 
 def _write(root, rel, text):
@@ -29,17 +28,12 @@ def _mini_repo(tmp_path, *, hook=HOOK, mirror_hook=None):
     return tmp_path
 
 
-def test_derive_plugin_hook_swaps_only_the_root_line():
-    out = se.derive_plugin_hook(HOOK)
-    assert 'ROOT = _git_root(pathlib.Path(os.environ["CLAUDE_PROJECT_DIR"]))' in out
-    assert out.endswith("# racine du projet\nprint(ROOT)\n")
-    assert se.PLUGIN_ROOT_LINE in out and len(out.splitlines()) == len(HOOK.splitlines())
-
-
-def test_derive_fails_loudly_when_root_line_is_missing():
-    import pytest
-    with pytest.raises(ValueError):
-        se.derive_plugin_hook("print('no root line here')\n")
+def test_hooks_are_mirrored_verbatim(tmp_path):
+    root = _mini_repo(tmp_path)
+    _write(root, "crew/spec_to_task_hook.py", "print('spec')\n")
+    se.sync(root)
+    assert (root / "scripts/crew_hook.py").read_text(encoding="utf-8") == HOOK
+    assert (root / "scripts/spec_to_task_hook.py").read_text(encoding="utf-8") == "print('spec')\n"
 
 
 def test_check_reports_drift_and_sync_repairs_it(tmp_path):

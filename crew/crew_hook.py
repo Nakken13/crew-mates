@@ -47,7 +47,7 @@ def _git_root(start):
     return start
 
 
-ROOT = pathlib.Path(os.environ.get("CLAUDE_PROJECT_DIR") or pathlib.Path(__file__).resolve().parent.parent)  # project root
+ROOT = _git_root(pathlib.Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else pathlib.Path(__file__).resolve().parent.parent  # project root
 
 
 def _resolve_main_root(root):

@@ -129,13 +129,16 @@ def test_plugin_copy_resolves_project_from_env(proj):
     assert h._is_draft((proj / "crew" / "TODO" / "foo-bar.md").read_text(encoding="utf-8"))
 
 
-def _strip_root_preamble(text):
-    """The two copies differ only by how ROOT is resolved (plugin: CLAUDE_PROJECT_DIR + git root)."""
-    text = text.replace("import os\n", "")
-    text = re.sub(r"\ndef _git_root\(start\):.*?\n\n\n", "\n", text, flags=re.S)
-    return re.sub(r"^ROOT = .*$", "ROOT = <resolved>", text, flags=re.M)
+def test_plugin_and_dogfood_copies_are_identical():
+    """crew/ is shipped to legacy projects by /crew-update: it needs the same git-root anchoring."""
+    assert PLUGIN.read_bytes().replace(b"\r\n", b"\n") == DOGFOOD.read_bytes().replace(b"\r\n", b"\n")
 
 
-def test_plugin_and_dogfood_copies_differ_only_by_root_resolution():
-    assert _strip_root_preamble(PLUGIN.read_text(encoding="utf-8")) == \
-        _strip_root_preamble(DOGFOOD.read_text(encoding="utf-8"))
+def test_dogfood_copy_anchors_root_on_git_root_from_a_subfolder(proj):
+    sub = proj / "backend"
+    sub.mkdir()
+    (proj / ".git").mkdir(exist_ok=True)
+    out = subprocess.run([sys.executable, "-c", "import spec_to_task_hook as s; print(s.ROOT)"],
+                         cwd=str(HERE), env={**os.environ, "CLAUDE_PROJECT_DIR": str(sub)},
+                         stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
+    assert pathlib.Path(out.stdout.strip()) == proj
