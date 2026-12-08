@@ -2691,3 +2691,13 @@ def test_project_root_stops_at_crew_project_below_the_git_root(tmp_path):
     assert h._project_root(app / "backend") == app
     assert h._project_root(app) == app
     assert h._project_root(tmp_path / "other") == tmp_path
+
+
+def test_project_root_ignores_a_phantom_crew_in_a_subfolder(tmp_path):
+    """A leftover backend/crew/CLAUDE_CONTEXT (old phantom bug) must not capture ROOT:
+    the outermost crew project up to the git root wins."""
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    (tmp_path / "backend" / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    assert h._project_root(tmp_path / "backend") == tmp_path
+    assert h._project_root(tmp_path / "backend" / "src") == tmp_path

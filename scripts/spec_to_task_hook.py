@@ -14,15 +14,20 @@ import sys
 from pathlib import Path
 
 def _project_root(start):
-    """First ancestor of `start` (itself included) that holds a crew project
-    (`crew/CLAUDE_CONTEXT`) or a git root (`.git` folder or worktree file).
-    A session launched in a subfolder (backend/, frontend/) must not create a
-    phantom `crew/` there; a crew project below the git root (monorepo) keeps
-    its own root. Nothing found: `start` as is."""
+    """Project root for `start`: the outermost crew project (`crew/CLAUDE_CONTEXT`)
+    between `start` and its git root (`.git` folder or worktree file), else that
+    git root, else `start`. A session launched in a subfolder (backend/) must not
+    create a phantom `crew/` there, nor be captured by one left by older versions;
+    a crew project below the git root (monorepo) keeps its own root."""
+    chain = []
     for candidate in (start, *start.parents):
-        if (candidate / "crew" / "CLAUDE_CONTEXT").is_dir() or (candidate / ".git").exists():
-            return candidate
-    return start
+        chain.append(candidate)
+        if (candidate / ".git").exists():
+            break
+    crew = [c for c in chain if (c / "crew" / "CLAUDE_CONTEXT").is_dir()]
+    if crew:
+        return crew[-1]
+    return chain[-1] if (chain[-1] / ".git").exists() else start
 
 
 ROOT = _project_root(Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else Path(__file__).resolve().parent.parent
