@@ -176,7 +176,8 @@ def check_engine_files_copied(repo_root: Path) -> list[str]:
 
 # crew/ (source, also what /crew-update ships to legacy/migrate projects) and
 # scripts/ (what the plugin runs) must stay byte-identical: both hooks anchor
-# ROOT on the git root of CLAUDE_PROJECT_DIR, so one copy serves both uses.
+# ROOT on the nearest crew project or git root above CLAUDE_PROJECT_DIR, so
+# one copy serves both uses.
 # Regenerate the mirrors with: python scripts/dev/sync_engine.py
 CREW_SCRIPT_PAIRS = [
     ("crew/crew_hook.py", "scripts/crew_hook.py"),

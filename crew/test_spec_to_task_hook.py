@@ -129,15 +129,11 @@ def test_plugin_copy_resolves_project_from_env(proj):
     assert h._is_draft((proj / "crew" / "TODO" / "foo-bar.md").read_text(encoding="utf-8"))
 
 
-def test_plugin_and_dogfood_copies_are_identical():
-    """crew/ is shipped to legacy projects by /crew-update: it needs the same git-root anchoring."""
-    assert PLUGIN.read_bytes().replace(b"\r\n", b"\n") == DOGFOOD.read_bytes().replace(b"\r\n", b"\n")
-
-
-def test_dogfood_copy_anchors_root_on_git_root_from_a_subfolder(proj):
+def test_dogfood_copy_finds_crew_project_from_a_subfolder(proj):
+    """crew/ is what /crew-update ships to legacy projects: ROOT climbs to the crew project
+    (nearest crew/CLAUDE_CONTEXT or .git), even without git."""
     sub = proj / "backend"
     sub.mkdir()
-    (proj / ".git").mkdir(exist_ok=True)
     out = subprocess.run([sys.executable, "-c", "import spec_to_task_hook as s; print(s.ROOT)"],
                          cwd=str(HERE), env={**os.environ, "CLAUDE_PROJECT_DIR": str(sub)},
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)

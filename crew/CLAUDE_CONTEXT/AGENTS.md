@@ -19,7 +19,7 @@ of every closure without pushing anything on the user's behalf.
 
 ## Pitfall: synchronized copies (plugin source repo)
 - Editing the root `CLAUDE.md` → copy it identically to `template/CLAUDE.md` **and** `~/.claude/templates/project-scaffold/`; check with `python scripts/dev/verify_plugin_package.py`.
-- Duplicated engine: the source is `crew/{crew_hook,spec_to_task_hook,crew_update}.py` and `.claude/{skills,agents}`; `scripts/*.py` and `{skills,agents}/` are generated mirrors, never hand-edited. Edit the source, then run `python scripts/dev/sync_engine.py` (`--check` and `verify_plugin_package.py` catch drift). The hooks are byte-identical: the `crew/` copy is also what `/crew-update` ships to legacy projects, so it keeps the git-root `ROOT` anchoring.
+- Duplicated engine: the source is `crew/{crew_hook,spec_to_task_hook,crew_update}.py` and `.claude/{skills,agents}`; `scripts/*.py` and `{skills,agents}/` are generated mirrors, never hand-edited. Edit the source, then run `python scripts/dev/sync_engine.py` (`--check` and `verify_plugin_package.py` catch drift). The hooks are byte-identical: the `crew/` copy is also what `/crew-update` ships to legacy projects, so it keeps the `ROOT` anchoring (nearest `crew/CLAUDE_CONTEXT` or `.git` above `CLAUDE_PROJECT_DIR`); `crew/test_*.py` import the `crew/` copies.
 - Tests: `python -m pytest crew/` and `claude plugin test .` (`npx vitest` alone fails: `claude-code/testing` not found).
 - `crew/` tracking data (TODO, CURRENT_TASKS, PAUSED, PROBLEMS, ICEBOX, TESTS, CLAUDE_BATCH.md, HISTORY.md) is gitignored: never in a worktree, work in the main checkout.
 

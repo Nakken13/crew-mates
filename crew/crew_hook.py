@@ -37,17 +37,19 @@ deliberate exit(2) block of gate_pretooluse).
 """
 import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib
 
-def _git_root(start):
-    """First git root (folder or worktree `.git` file) walking up
-    from `start`. A session launched in a subfolder (backend/, frontend/)
-    must not create a phantom `crew/` there: with no `.git` found, `start` as is."""
+def _project_root(start):
+    """First ancestor of `start` (itself included) that holds a crew project
+    (`crew/CLAUDE_CONTEXT`) or a git root (`.git` folder or worktree file).
+    A session launched in a subfolder (backend/, frontend/) must not create a
+    phantom `crew/` there; a crew project below the git root (monorepo) keeps
+    its own root. Nothing found: `start` as is."""
     for candidate in (start, *start.parents):
-        if (candidate / ".git").exists():
+        if (candidate / "crew" / "CLAUDE_CONTEXT").is_dir() or (candidate / ".git").exists():
             return candidate
     return start
 
 
-ROOT = _git_root(pathlib.Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else pathlib.Path(__file__).resolve().parent.parent  # project root
+ROOT = _project_root(pathlib.Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else pathlib.Path(__file__).resolve().parent.parent  # project root
 
 
 def _resolve_main_root(root):

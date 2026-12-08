@@ -13,17 +13,19 @@ import re
 import sys
 from pathlib import Path
 
-def _git_root(start):
-    """First git root (folder or worktree `.git` file) walking up from `start`.
+def _project_root(start):
+    """First ancestor of `start` (itself included) that holds a crew project
+    (`crew/CLAUDE_CONTEXT`) or a git root (`.git` folder or worktree file).
     A session launched in a subfolder (backend/, frontend/) must not create a
-    phantom `crew/` there: if no `.git` is found, `start` is returned as is."""
+    phantom `crew/` there; a crew project below the git root (monorepo) keeps
+    its own root. Nothing found: `start` as is."""
     for candidate in (start, *start.parents):
-        if (candidate / ".git").exists():
+        if (candidate / "crew" / "CLAUDE_CONTEXT").is_dir() or (candidate / ".git").exists():
             return candidate
     return start
 
 
-ROOT = _git_root(Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else Path(__file__).resolve().parent.parent
+ROOT = _project_root(Path(os.environ["CLAUDE_PROJECT_DIR"])) if os.environ.get("CLAUDE_PROJECT_DIR") else Path(__file__).resolve().parent.parent
 SPECS_DIR = ROOT / "docs" / "superpowers" / "specs"
 CREW = ROOT / "crew"
 TODO = CREW / "TODO"

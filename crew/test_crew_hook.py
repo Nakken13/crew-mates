@@ -9,6 +9,7 @@ real function — no mock on subprocess/git, real behavior verified."""
 import datetime
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -2669,12 +2670,24 @@ def test_lint_draft_not_in_progress_is_a_warning(repo, folder):
 
 # --- ROOT anchoring (crew/ copy is the one /crew-update ships to legacy projects) ---
 
-def test_root_anchors_on_git_root_when_project_dir_is_a_subfolder(tmp_path):
+def test_root_is_resolved_from_project_dir_at_import(tmp_path):
+    """CLAUDE_PROJECT_DIR in a subfolder of a git repo -> ROOT is the git root."""
     (tmp_path / ".git").mkdir()
     sub = tmp_path / "backend"
     sub.mkdir()
-    here = pathlib.Path(__file__).resolve().parent
     out = subprocess.run([sys.executable, "-c", "import crew_hook as h; print(h.ROOT)"],
-                         cwd=str(here), env={**__import__("os").environ, "CLAUDE_PROJECT_DIR": str(sub)},
+                         cwd=str(pathlib.Path(__file__).resolve().parent),
+                         env={**os.environ, "CLAUDE_PROJECT_DIR": str(sub)},
                          stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True)
     assert pathlib.Path(out.stdout.strip()) == tmp_path
+
+
+def test_project_root_stops_at_crew_project_below_the_git_root(tmp_path):
+    """Monorepo: git at repo/, crew project in repo/app/ -> ROOT is repo/app, not repo/."""
+    (tmp_path / ".git").mkdir()
+    app = tmp_path / "app"
+    (app / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    (app / "backend").mkdir()
+    assert h._project_root(app / "backend") == app
+    assert h._project_root(app) == app
+    assert h._project_root(tmp_path / "other") == tmp_path

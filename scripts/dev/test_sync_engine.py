@@ -9,7 +9,7 @@ import sync_engine as se
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
 
-HOOK = "import os\nprint('hook')\n"
+HOOK = "print('hook')\n"
 
 
 def _write(root, rel, text):
