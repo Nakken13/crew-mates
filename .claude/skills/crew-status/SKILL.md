@@ -16,8 +16,8 @@ CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" status
 ```
 
    JSON output: `active_batches`, `zone_overlaps`, `current`, `paused`,
-   `tests_ia_unchecked`, `todo_orphans`, `bootstrap_pending` (+ `placeholders`,
-   the `check_placeholders.py` output), `orphan_worktrees`, `never_ticked`
+   `tests_ia_unchecked`, `todo_orphans`, `bootstrap_pending` (+ `placeholders`: unresolved
+   `<...>` lines, scanned in-process), `orphan_worktrees`, `never_ticked`
    (`{unticked, ticked}` when unticked > 2x ticked under `crew/TESTS/{IA,DEV}`
    at `TESTS_POLICY.md` level `full`, else null) and **`report`**: the
    already-rendered markdown (overlaps as violated invariant, `done/total`,

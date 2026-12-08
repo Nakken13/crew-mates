@@ -2265,7 +2265,7 @@ def crew_status():
         "orphan_worktrees": _orphan_worktrees(load_locks()),
         "never_ticked": _never_ticked(),
     }
-    r["placeholders"] = _run_check_placeholders() if r["bootstrap_pending"] else None
+    r["placeholders"] = _scan_placeholders() if r["bootstrap_pending"] else None
     r["report"] = _status_report(r)
     return r
 
@@ -2304,16 +2304,28 @@ def _never_ticked():
     return {"unticked": unticked, "ticked": ticked} if unticked > NEVER_TICKED_RATIO * ticked else None
 
 
-def _run_check_placeholders():
-    """Output of `check_placeholders.py` when it fails (unresolved `<...>` lines), else ""."""
-    try:
-        p = subprocess.run([sys.executable, str(ROOT / "check_placeholders.py")], cwd=str(ROOT),
-                           capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=30, stdin=subprocess.DEVNULL)
-        # exit 0 = clean (its "OK" line is not a placeholder): the exit code decides, not the output
-        return "" if p.returncode == 0 else (p.stdout + p.stderr).strip() or f"exit code {p.returncode}"
-    except Exception as e:
-        return f"check_placeholders.py failed: {e}"
+# Same scan as the scaffold's check_placeholders.py, done in-process: `status` is read-only and
+# never executes repo-controlled code (the root script could be anything).
+_PLACEHOLDER_TARGETS = ("CLAUDE.md", "AGENTS.md", "PRODUCT.md", "CONTRIBUTING.md", "SECURITY.md", "crew")
+_PLACEHOLDER_RE = re.compile(r"<[A-Z][A-Z0-9_ /.]*>")
+_PLACEHOLDER_ALLOW = {"<A>", "<B>", "<...>"}
+
+
+def _scan_placeholders():
+    """`path:line: <TOKEN>` for every unresolved scaffold placeholder (empty list = clean)."""
+    hits = []
+    for name in _PLACEHOLDER_TARGETS:
+        p = ROOT / name
+        paths = [p] if p.is_file() else (sorted(p.rglob("*.md")) if p.is_dir() else [])
+        for f in paths:
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            rel = f.relative_to(ROOT).as_posix()
+            hits += [f"{rel}:{i}: {m.group(0)}" for i, line in enumerate(text.splitlines(), 1)
+                     for m in _PLACEHOLDER_RE.finditer(line) if m.group(0) not in _PLACEHOLDER_ALLOW]
+    return hits
 
 
 def _status_report(r):
@@ -2343,8 +2355,8 @@ def _status_report(r):
                      + " -> `/crew-new-task` or `manager` to classify")
     if r["bootstrap_pending"]:
         if r.get("placeholders"):
-            lines += ["Scaffold not initialized (`check_placeholders.py`) -> `/crew-init`:", "```",
-                      r["placeholders"], "```"]
+            lines += ["Scaffold not initialized (unresolved `<...>` placeholders) -> `/crew-init`:", "```",
+                      *r["placeholders"], "```"]
         else:
             lines.append("Bootstrap check: no placeholder left.")
     nt = r.get("never_ticked")

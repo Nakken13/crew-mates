@@ -1977,23 +1977,34 @@ def test_status_report_orphan_worktrees_never_deleted(repo, monkeypatch):
     assert "`git worktree remove`" in rep and "never automatically" in rep
 
 
-def test_status_report_bootstrap_runs_check_placeholders(repo):
+def test_status_report_bootstrap_lists_placeholders(repo):
     root, dirs, ctx = repo
-    (root / "check_placeholders.py").write_text("print('CLAUDE.md:3: <STACK>')\nraise SystemExit(1)\n",
-                                                encoding="utf-8")
+    (root / "check_placeholders.py").write_text("", encoding="utf-8")
+    (root / "CLAUDE.md").write_text("# P\n\nStack: <STACK>\nSyntax <A> and <...> are examples\n", encoding="utf-8")
+    (ctx / "AGENTS.md").write_text("Owner: <OWNER NAME>\n", encoding="utf-8")
     r = h.crew_status()
     assert r["bootstrap_pending"] is True
+    assert r["placeholders"] == ["CLAUDE.md:3: <STACK>", "crew/CLAUDE_CONTEXT/AGENTS.md:1: <OWNER NAME>"]
     assert "Scaffold not initialized" in r["report"]
     assert "CLAUDE.md:3: <STACK>" in r["report"] and "`/crew-init`" in r["report"]
 
 
 def test_status_report_bootstrap_clean_says_so(repo):
     root, dirs, ctx = repo
-    # the real script prints an OK line and exits 0 when clean: exit code decides, not output
-    (root / "check_placeholders.py").write_text("print('OK, no placeholder left.')\n", encoding="utf-8")
-    rep = h.crew_status()["report"]
-    assert "Scaffold not initialized" not in rep
-    assert "no placeholder left" in rep
+    (root / "check_placeholders.py").write_text("", encoding="utf-8")
+    r = h.crew_status()
+    assert r["placeholders"] == []
+    assert "Scaffold not initialized" not in r["report"]
+    assert "no placeholder left" in r["report"]
+
+
+def test_status_never_executes_repo_check_placeholders(repo):
+    """status is read-only: the repo's check_placeholders.py is repo-controlled code, never run."""
+    root, dirs, ctx = repo
+    (root / "check_placeholders.py").write_text(
+        "import pathlib; pathlib.Path(__file__).with_name('PWNED').write_text('x')\n", encoding="utf-8")
+    h.crew_status()
+    assert not (root / "PWNED").exists()
 
 
 def _ticks(dirs, unticked, ticked, sub="TESTS/IA"):
