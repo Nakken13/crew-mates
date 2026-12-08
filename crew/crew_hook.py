@@ -2254,7 +2254,7 @@ def crew_status():
         n = sum(1 for m in _CHECKBOX_RE.findall(f.read_text(encoding="utf-8")) if m == " ")
         if n:
             tests.append({"file": f.name, "unchecked": n})
-    return {
+    r = {
         "active_batches": [{"name": _batch_key(s["header"]), "zone": sorted(s["zone_paths"])} for s in active],
         "zone_overlaps": overlaps,
         "current": [{"slug": r[0], "done": r[2], "total": r[3]} for r in current],
@@ -2263,7 +2263,98 @@ def crew_status():
         "todo_orphans": [t for t in _task_names(DIRS["TODO"]) if find_section_for(t, sections) is None],
         "bootstrap_pending": (ROOT / "check_placeholders.py").exists(),
         "orphan_worktrees": _orphan_worktrees(load_locks()),
+        "never_ticked": _never_ticked(),
     }
+    r["placeholders"] = _run_check_placeholders() if r["bootstrap_pending"] else None
+    r["report"] = _status_report(r)
+    return r
+
+
+# Never-ticked guard of /crew-status: suggest `light` when unticked boxes under
+# crew/TESTS/{IA,DEV} exceed this multiple of the ticked ones (strict, validated with the user).
+NEVER_TICKED_RATIO = 2
+_POLICY_LEVEL_RE = re.compile(r"^\s*(?:Level|Niveau)\s*:\s*(\w+)", re.MULTILINE)
+
+
+def _tests_policy_level():
+    """`Level:` (legacy `Niveau :`) of TESTS_POLICY.md, lowercased; None if missing/unreadable."""
+    try:
+        m = _POLICY_LEVEL_RE.search((CTX / "TESTS_POLICY.md").read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    return m.group(1).lower() if m else None
+
+
+def _never_ticked():
+    """{unticked, ticked} when unticked > NEVER_TICKED_RATIO x ticked, else None. Only at level
+    `full` (or no readable level: historical `full` behavior), never at `light`/`none`."""
+    if _tests_policy_level() not in (None, "full"):
+        return None
+    unticked = ticked = 0
+    for key in ("TESTS/IA", "TESTS/DEV"):
+        d = DIRS[key]
+        for f in sorted(d.rglob("*.md")) if d.exists() else []:
+            if f.name in ("INDEX.md", "README.md"):
+                continue
+            for m in _CHECKBOX_RE.findall(f.read_text(encoding="utf-8", errors="replace")):
+                if m == " ":
+                    unticked += 1
+                else:
+                    ticked += 1
+    return {"unticked": unticked, "ticked": ticked} if unticked > NEVER_TICKED_RATIO * ticked else None
+
+
+def _run_check_placeholders():
+    """Output of `check_placeholders.py` when it fails (unresolved `<...>` lines), else ""."""
+    try:
+        p = subprocess.run([sys.executable, str(ROOT / "check_placeholders.py")], cwd=str(ROOT),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=30, stdin=subprocess.DEVNULL)
+        # exit 0 = clean (its "OK" line is not a placeholder): the exit code decides, not the output
+        return "" if p.returncode == 0 else (p.stdout + p.stderr).strip() or f"exit code {p.returncode}"
+    except Exception as e:
+        return f"check_placeholders.py failed: {e}"
+
+
+def _status_report(r):
+    """Markdown rendering of `/crew-status`: the skill prints it as is."""
+    lines = ["**Crew status**", ""]
+    if r["active_batches"]:
+        lines.append("Active batches:")
+        lines += [f"- {b['name']}: {', '.join(b['zone']) or '(no zone)'}" for b in r["active_batches"]]
+    else:
+        lines.append("Active batches: none")
+    for o in r["zone_overlaps"]:
+        a, b = o["batches"]
+        lines.append(f"**Violated invariant**: {a} and {b} share {', '.join(o['paths'])} "
+                     "(active batch zones must be disjoint)")
+    if r["current"]:
+        lines.append("Current tasks:")
+        lines += [f"- {c['slug']}: {c['done']}/{c['total']}" for c in r["current"]]
+    else:
+        lines.append("Current tasks: none")
+    if r["paused"]:
+        lines.append("Paused (waiting for visual/dev validation, not work in progress): " + ", ".join(r["paused"]))
+    if r["tests_ia_unchecked"]:
+        lines.append("AI tests to validate: " + ", ".join(
+            f"{t['file']} ({t['unchecked']} unticked)" for t in r["tests_ia_unchecked"]))
+    if r["todo_orphans"]:
+        lines.append("TODO not in CLAUDE_BATCH.md: " + ", ".join(r["todo_orphans"])
+                     + " -> `/crew-new-task` or `manager` to classify")
+    if r["bootstrap_pending"]:
+        if r.get("placeholders"):
+            lines += ["Scaffold not initialized (`check_placeholders.py`) -> `/crew-init`:", "```",
+                      r["placeholders"], "```"]
+        else:
+            lines.append("Bootstrap check: no placeholder left.")
+    nt = r.get("never_ticked")
+    if nt:
+        lines.append(f"{nt['unticked']} boxes never ticked ({nt['ticked']} ticked): "
+                     "switch to `light` in `TESTS_POLICY.md`?")
+    for w in r["orphan_worktrees"]:
+        lines.append(f"Orphan worktree (no session carries it): {w} -> clean up by hand "
+                     "(`git worktree remove` / `git branch -d`), never automatically (possible uncommitted work)")
+    return "\n".join(lines)
 
 
 # --- Remote claims: git ref `refs/crew/claims` (multi-dev sync) -------------
@@ -2839,6 +2930,7 @@ def main():
         print(json.dumps((ignore_cli if cmd == "ignore" else collab_cli)(sys.argv[2:]), ensure_ascii=False))
         return
     if cmd in ("count", "status"):
+        _utf8_stdout()
         print(json.dumps(count_batches() if cmd == "count" else crew_status(), ensure_ascii=False))
         return
     if cmd == "lint":

@@ -15,29 +15,17 @@ ROOT="$(git rev-parse --show-toplevel)"; HOOK="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLU
 CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" status
 ```
 
-2. Report, from the JSON:
-   - `active_batches` + `zone`; any `zone_overlaps` = **violated invariant**, to
-     flag explicitly (batches + paths), not just list;
-   - `current`: `done/total` ratio per task;
-   - `paused`: tasks waiting for visual/dev validation — flag by name, not
-     counted as normal work in progress;
-   - `tests_ia_unchecked`: files with unticked boxes (what remains to validate);
-   - `todo_orphans`: in `TODO/` but absent from `CLAUDE_BATCH.md` (neither batch
-     nor `Unsorted`, the to-be-sorted section) → suggest `/crew-new-task` /
-     `manager`;
-   - `bootstrap_pending` true: run `python check_placeholders.py` and include its
-     result (`<...>` placeholders = scaffold not initialized → `/crew-init`);
-   - **Never-ticked checklists guard** (suggestion only): read the `Level:`
-     line (legacy projects: `Niveau :`) of `crew/CLAUDE_CONTEXT/TESTS_POLICY.md` (`grep`, without reading the
-     file). Only if the level is `full`, or the file is missing or unreadable
-     (historical `full` behavior): if the `- [ ]` in `crew/TESTS/{IA,DEV}`
-     (excluding `TESTS_DONE`) clearly dominate the `- [x]` (totals via
-     `grep -rhF … | wc -l`), suggest "N boxes never ticked: switch to `light` in
-     `TESTS_POLICY.md`?". Never at `light`/`none`, never modify the file.
-   - `orphan_worktrees`: a `*-batch-*` worktree on disk with no session carrying
-     it (crash, or `/crew-close-task` never run) — flag it for manual cleanup
-     (`git worktree remove` / `git branch -d` by the user), **never** delete it
-     yourself (possible uncommitted work).
+   JSON output: `active_batches`, `zone_overlaps`, `current`, `paused`,
+   `tests_ia_unchecked`, `todo_orphans`, `bootstrap_pending` (+ `placeholders`,
+   the `check_placeholders.py` output), `orphan_worktrees`, `never_ticked`
+   (`{unticked, ticked}` when unticked > 2x ticked under `crew/TESTS/{IA,DEV}`
+   at `TESTS_POLICY.md` level `full`, else null) and **`report`**: the
+   already-rendered markdown (overlaps as violated invariant, `done/total`,
+   fixed hints).
+
+2. Answer by displaying **`report` as is**, nothing else (no rewording, no
+   extra `grep`). Never act on it: an orphan worktree is cleaned up by the user,
+   the `light` switch is only a suggestion.
 
 ## What this skill does not do
 

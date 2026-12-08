@@ -1931,6 +1931,119 @@ def test_status_reports_current_paused_orphans_and_overlaps(repo):
     assert len(r["zone_overlaps"]) == 1
 
 
+def test_status_report_empty_state(repo):
+    r = h.crew_status()
+    assert r["report"].startswith("**Crew status**")
+    assert "Active batches: none" in r["report"]
+    assert "Current tasks: none" in r["report"]
+    for word in ("Violated invariant", "Paused", "AI tests", "not in CLAUDE_BATCH.md", "Orphan worktree",
+                 "never ticked", "Scaffold"):
+        assert word not in r["report"]
+
+
+def test_status_report_flags_zone_overlap_as_violated_invariant(repo):
+    root, dirs, ctx = repo
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/", "a1.md"), _sec("B", "src/b/", "b1.md")), encoding="utf-8")
+    _put(dirs, "CURRENT_TASKS", "a1.md")
+    _put(dirs, "CURRENT_TASKS", "b1.md")
+    rep = h.crew_status()["report"]
+    assert "- Batch A: src/" in rep
+    assert "**Violated invariant**: Batch A and Batch B share src/" in rep
+
+
+def test_status_report_current_as_done_over_total(repo):
+    root, dirs, ctx = repo
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/", "a1.md")), encoding="utf-8")
+    _put(dirs, "CURRENT_TASKS", "a1.md", "# T\n- [x] x\n- [ ] y\n- [ ] z\n")
+    assert "- a1.md: 1/3" in h.crew_status()["report"]
+
+
+def test_status_report_lists_paused_tests_and_orphans_with_hints(repo):
+    root, dirs, ctx = repo
+    h.BATCH_FILE.write_text(_batch_md(_sec("B", "src/b/", "b1.md")), encoding="utf-8")
+    _put(dirs, "PAUSED", "b1.md")
+    _put(dirs, "TODO", "orphan.md")
+    (dirs["TESTS/IA"] / "feat.md").write_text("- [x] ok\n- [ ] todo\n- [ ] two\n", encoding="utf-8")
+    rep = h.crew_status()["report"]
+    assert "Paused (waiting for visual/dev validation, not work in progress): b1.md" in rep
+    assert "AI tests to validate: feat.md (2 unticked)" in rep
+    assert "TODO not in CLAUDE_BATCH.md: orphan.md -> `/crew-new-task` or `manager` to classify" in rep
+
+
+def test_status_report_orphan_worktrees_never_deleted(repo, monkeypatch):
+    monkeypatch.setattr(h, "_orphan_worktrees", lambda locks: ["/x/proj-batch-a"])
+    rep = h.crew_status()["report"]
+    assert "Orphan worktree (no session carries it): /x/proj-batch-a" in rep
+    assert "`git worktree remove`" in rep and "never automatically" in rep
+
+
+def test_status_report_bootstrap_runs_check_placeholders(repo):
+    root, dirs, ctx = repo
+    (root / "check_placeholders.py").write_text("print('CLAUDE.md:3: <STACK>')\nraise SystemExit(1)\n",
+                                                encoding="utf-8")
+    r = h.crew_status()
+    assert r["bootstrap_pending"] is True
+    assert "Scaffold not initialized" in r["report"]
+    assert "CLAUDE.md:3: <STACK>" in r["report"] and "`/crew-init`" in r["report"]
+
+
+def test_status_report_bootstrap_clean_says_so(repo):
+    root, dirs, ctx = repo
+    # the real script prints an OK line and exits 0 when clean: exit code decides, not output
+    (root / "check_placeholders.py").write_text("print('OK, no placeholder left.')\n", encoding="utf-8")
+    rep = h.crew_status()["report"]
+    assert "Scaffold not initialized" not in rep
+    assert "no placeholder left" in rep
+
+
+def _ticks(dirs, unticked, ticked, sub="TESTS/IA"):
+    (dirs[sub] / "t.md").write_text("- [ ] u\n" * unticked + "- [x] t\n" * ticked, encoding="utf-8")
+
+
+def test_never_ticked_ratio_is_named_constant():
+    assert h.NEVER_TICKED_RATIO == 2
+
+
+def test_never_ticked_fires_above_ratio_at_full(repo):
+    root, dirs, ctx = repo
+    (ctx / "TESTS_POLICY.md").write_text("# P\nLevel: full\n", encoding="utf-8")
+    _ticks(dirs, 5, 1, "TESTS/IA")
+    (dirs["TESTS/DEV"] / "d.md").write_text("- [ ] u\n- [x] t\n", encoding="utf-8")  # 6 vs 2 -> 6 > 4
+    r = h.crew_status()
+    assert r["never_ticked"] == {"unticked": 6, "ticked": 2}
+    assert "6 boxes never ticked (2 ticked): switch to `light` in `TESTS_POLICY.md`?" in r["report"]
+
+
+def test_never_ticked_silent_at_exact_ratio(repo):
+    root, dirs, ctx = repo
+    (ctx / "TESTS_POLICY.md").write_text("Level: full\n", encoding="utf-8")
+    _ticks(dirs, 4, 2)
+    r = h.crew_status()
+    assert r["never_ticked"] is None
+    assert "never ticked" not in r["report"]
+
+
+def test_never_ticked_missing_policy_behaves_as_full(repo):
+    root, dirs, ctx = repo
+    _ticks(dirs, 3, 1)
+    assert h.crew_status()["never_ticked"] == {"unticked": 3, "ticked": 1}
+
+
+@pytest.mark.parametrize("line", ["Level: light", "Level: none", "Niveau : light"])
+def test_never_ticked_silent_below_full(repo, line):
+    root, dirs, ctx = repo
+    (ctx / "TESTS_POLICY.md").write_text(f"{line}\n", encoding="utf-8")
+    _ticks(dirs, 9, 0)
+    assert h.crew_status()["never_ticked"] is None
+
+
+def test_never_ticked_accepts_legacy_niveau_full(repo):
+    root, dirs, ctx = repo
+    (ctx / "TESTS_POLICY.md").write_text("Niveau : full\n", encoding="utf-8")
+    _ticks(dirs, 1, 0)
+    assert h.crew_status()["never_ticked"] == {"unticked": 1, "ticked": 0}
+
+
 def test_status_is_readonly(repo):
     root, dirs, ctx = repo
     before = {p: p.read_bytes() for p in (root / "crew").rglob("*") if p.is_file()}
