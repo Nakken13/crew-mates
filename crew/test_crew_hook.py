@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import sys
 
+import shutil
 import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -3205,3 +3206,225 @@ def test_closed_slugs_ignores_slug_only_in_diff_header(repo):
     _simulate_closure(root, dirs, ctx, "my-task")
     task.unlink()  # `crew` deleted by hand; the word only appears in the diff header path
     assert h.closed_slugs_with_history({"my-task.md", "crew.md"}) == ["my-task"]
+
+
+# --- start <task>: claim + worktree + move in one call --------------
+
+@pytest.fixture
+def startrepo(repo):
+    root, dirs, ctx = repo
+    _git(root, "branch", "-M", "main")
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a1.md", "a2.md"), _sec("B", "src/b/", "b1.md"),
+                                      _sec("C", "src/", "c1.md")), encoding="utf-8")
+    return root, dirs, ctx
+
+
+def _locked_tasks(ctx):
+    data = json.loads((ctx / "crew_lock.json").read_text(encoding="utf-8"))
+    return {sid: i["tasks"] for sid, i in data["sessions"].items()}
+
+
+def test_start_moves_task_locks_and_creates_worktree(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and r["action"] == "start" and r["branch"] == "crew/batch-a"
+    assert r["rename_hint"] == "/rename a1" and r["claimed"] is False and r["warnings"] == []
+    assert not (dirs["TODO"] / "a1.md").exists() and (dirs["CURRENT_TASKS"] / "a1.md").exists()
+    assert pathlib.Path(r["worktree"]).is_dir() and not r["worktree_reused"]
+    assert _locked_tasks(ctx) == {"S1": ["a1.md"]}
+
+
+def test_start_tracked_task_uses_git_mv_in_the_worktree(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    r = h.start_task("a1.md", "S1")
+    wt = pathlib.Path(r["worktree"])
+    assert r["ok"] and (wt / "crew" / "CURRENT_TASKS" / "a1.md").is_file()
+    assert not (wt / "crew" / "TODO" / "a1.md").exists()
+
+
+def test_start_refused_when_task_locked_by_other_session(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _lock(ctx, "OTHER", ["a1.md"])
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and "Live lock" in r["reason"]
+    assert (dirs["TODO"] / "a1.md").exists() and _locked_tasks(ctx) == {"OTHER": ["a1.md"]}
+
+
+def test_start_refused_on_zone_overlap_with_other_active_batch_before_any_git_write(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "CURRENT_TASKS", "c1.md")
+    _lock(ctx, "OTHER", ["c1.md"])  # batch C holds `src/`, overlapping batch B's `src/b/`
+    _put(dirs, "TODO", "b1.md")
+    r = h.start_task("b1.md", "S1")
+    assert not r["ok"] and "Zone collision" in r["reason"]
+    assert (dirs["TODO"] / "b1.md").exists()
+    assert _git(root, "worktree", "list").stdout.count("\n") == 1  # no worktree created
+    assert "S1" not in _locked_tasks(ctx)
+
+
+def test_start_refused_when_a_batch_neighbour_is_locked_elsewhere(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "CURRENT_TASKS", "a1.md")
+    _put(dirs, "TODO", "a2.md")
+    _lock(ctx, "OTHER", ["a1.md"])
+    r = h.start_task("a2.md", "S1")
+    assert not r["ok"] and "collision" in r["reason"].lower()
+
+
+def test_resume_does_not_move_and_reuses_the_worktree(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    first = h.start_task("a1.md", "S1")
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and r["action"] == "resume" and r["rename_hint"] is None
+    assert r["worktree_reused"] and pathlib.Path(r["worktree"]) == pathlib.Path(first["worktree"])
+    assert (dirs["CURRENT_TASKS"] / "a1.md").exists()
+
+
+def test_start_unknown_or_unbatched_task_is_refused(startrepo):
+    root, dirs, ctx = startrepo
+    assert not h.start_task("nope.md", "S1")["ok"]
+    _put(dirs, "TODO", "orphan.md")
+    r = h.start_task("orphan.md", "S1")
+    assert not r["ok"] and "no batch" in r["reason"]
+
+
+def test_start_claims_on_records_the_claim(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    seen = {}
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, []))
+    monkeypatch.setattr(h, "claims_claim", lambda *a: seen.update(args=a) or {"ok": True})
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and r["claimed"] is True
+    assert seen["args"][0] == "a1.md" and seen["args"][4] == "crew/batch-a"
+
+
+def test_start_claim_refused_rolls_back_lock_and_move(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, []))
+    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": False, "reason": "already taken by Bob"})
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and "Bob" in r["reason"]
+    assert (dirs["TODO"] / "a1.md").exists() and "S1" not in _locked_tasks(ctx)
+
+
+def test_start_claim_offline_is_a_non_blocking_warning(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, []))
+    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": True, "offline": True})
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and r["claimed"] is False and r["warnings"]
+
+
+def test_start_materializes_a_remote_only_todo(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, [{"slug": "a1.md"}]))
+    monkeypatch.setattr(h, "claims_materialize", lambda s: (_put(dirs, "TODO", s) or {"ok": True}))
+    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": True})
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and (dirs["CURRENT_TASKS"] / "a1.md").exists()
+
+
+def test_main_start_cli_prints_json_and_exits_1_on_refusal(startrepo, monkeypatch, capsys):
+    root, dirs, ctx = startrepo
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "S1")
+    monkeypatch.setattr(sys, "argv", ["crew_hook.py", "start", "missing.md"])
+    with pytest.raises(SystemExit) as e:
+        h.main()
+    assert e.value.code == 1 and json.loads(capsys.readouterr().out)["ok"] is False
+
+
+def test_start_move_failure_rolls_back_lock_claim_and_new_worktree(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    released = []
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, []))
+    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": True})
+    monkeypatch.setattr(h, "claims_release", lambda s, done=False: released.append(s) or {"ok": True})
+    monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and r["reason"] == "boom"
+    assert released == ["a1.md"] and "S1" not in _locked_tasks(ctx)
+    assert _git(root, "worktree", "list").stdout.count("\n") == 1  # created worktree removed
+    assert (dirs["TODO"] / "a1.md").exists()
+
+
+def test_start_rollback_keeps_a_branch_that_predates_the_call(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _git(root, "branch", "crew/batch-a")  # unmerged batch work living on a branch with no worktree
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
+    assert not h.start_task("a1.md", "S1")["ok"]
+    assert "crew/batch-a" in _git(root, "branch", "--list", "crew/batch-a").stdout
+    assert _git(root, "worktree", "list").stdout.count("\n") == 1
+
+
+def test_start_readds_a_worktree_whose_directory_was_deleted(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    first = h.start_task("a1.md", "S1")
+    assert first["ok"]
+    shutil.rmtree(first["worktree"], ignore_errors=True)  # leaves a `prunable` entry behind
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and pathlib.Path(r["worktree"]).is_dir() and r["worktree_reused"] is False
+
+
+def test_start_rollback_regenerates_batch_locks_md(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
+    assert not h.start_task("a1.md", "S1")["ok"]
+    md = ctx / "BATCH_LOCKS.md"
+    assert not md.exists() or "S1" not in md.read_text(encoding="utf-8")
+
+
+def test_failed_resume_keeps_the_lock_it_already_held(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    assert h.start_task("a1.md", "S1")["ok"]
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    assert not h.start_task("a1.md", "S1")["ok"]
+    assert _locked_tasks(ctx) == {"S1": ["a1.md"]}
+
+
+def test_restart_after_worktree_only_move_is_a_noop_move(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    first = h.start_task("a1.md", "S1")
+    assert first["ok"]
+    # ROOT still has TODO/a1.md (the move happened in the worktree only); a restarted session starts again
+    assert (dirs["TODO"] / "a1.md").exists()
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and _locked_tasks(ctx) == {"S1": ["a1.md"]}
+    assert (pathlib.Path(r["worktree"]) / "crew" / "CURRENT_TASKS" / "a1.md").is_file()
+
+
+def test_start_tracked_in_root_but_absent_from_branch_falls_back_to_plain_move(startrepo):
+    root, dirs, ctx = startrepo
+    _git(root, "branch", "crew/batch-a")  # branch predates the task
+    _put(dirs, "TODO", "a1.md")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and (dirs["CURRENT_TASKS"] / "a1.md").exists()
+
+
+def test_start_invalid_slug_and_missing_session(startrepo, monkeypatch):
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    assert "invalid" in h.start_task("../x.md", "S1")["reason"]
+    assert "session" in h.start_task("a1.md")["reason"]

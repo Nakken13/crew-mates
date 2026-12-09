@@ -819,16 +819,18 @@ def _extract_resume_claim(command):
     return m.group(1) if m else None
 
 
-def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, on_success=None):
-    """Primitive shared by `_claim_resume_lock` and `_claim_git_mv_lock`:
+def _try_claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, on_success=None):
+    """Primitive shared by `_claim_lock` (hook: exit 2) and `start_task` (CLI: JSON):
     under mutex, reload + purge + check that no OTHER session already holds
     this exact slug (TOCTOU-safe with respect to any read of `locks`
     done by the caller BEFORE the mutex), then an optional `extra_check(locks) ->
     reason|None` (e.g. `check_batch_collisions` for batch
     neighbours), registers the lock (`_register_task_lock`) and saves.
-    Blocks (exit 2 + stderr) on any collision — `action_verb` ('resume'/
-    'start') humanizes the message. Optional `on_success(locks)` runs
-    right after `save_locks`, still under mutex (e.g. regen_batch_locks_md)."""
+    Returns (reason, held): the blocking reason (nothing written) or None once the
+    lock is registered, and whether this session already held `slug` before the call
+    (read under the mutex, so a stale-purged lock does not count) — `action_verb` ('resume'/'start') humanizes the message.
+    Optional `on_success(locks)` runs right after `save_locks`, still under
+    mutex (e.g. regen_batch_locks_md)."""
     with LocksMutex():
         locks = load_locks()
         now_dt = datetime.datetime.now()
@@ -836,21 +838,29 @@ def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, 
         other_session = _slug_session_map(locks).get(slug)
         if other_session and other_session != session_id:
             since = locks.get("sessions", {}).get(other_session, {}).get("since", "?")
-            sys.stderr.write(
+            return (
                 f"Live lock — `{slug}` has already been picked up by another session "
                 f"(since {since}). Wait for that session to finish before you {action_verb} the same task "
-                "(or pick another task).\n"
-            )
-            sys.exit(2)
+                "(or pick another task)."
+            ), False
         if extra_check is not None:
             reason = extra_check(locks)
             if reason:
-                sys.stderr.write(reason + "\n")
-                sys.exit(2)
+                return reason, False
+        held = other_session == session_id
         _register_task_lock(slug, session_id, locks, now_dt, sections)
         save_locks(locks)
         if on_success is not None:
             on_success(locks)
+    return None, held
+
+
+def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, on_success=None):
+    """Hook flavour of `_try_claim_lock`: blocks (exit 2 + stderr) on any collision."""
+    reason, _ = _try_claim_lock(slug, session_id, action_verb, sections, extra_check, on_success)
+    if reason:
+        sys.stderr.write(reason + "\n")
+        sys.exit(2)
 
 
 def _claim_resume_lock(slug, session_id):
@@ -1343,9 +1353,9 @@ def regen_batch_locks_md(sections, locks, active):
     BATCH_LOCKS_MD.write_text("".join(lines), encoding="utf-8")
 
 
-def _git_tracked(rel):
+def _git_tracked(rel, cwd=None):
     r = subprocess.run(["git", "ls-files", "--error-unmatch", "--", rel],
-                        cwd=str(ROOT), capture_output=True, text=True, stdin=subprocess.DEVNULL)
+                        cwd=str(cwd or ROOT), capture_output=True, text=True, stdin=subprocess.DEVNULL)
     return r.returncode == 0
 
 
@@ -3189,6 +3199,190 @@ def close_cli(argv):
     return close_pre(pos[0], opts.get("base"))
 
 
+def _zone_collision(section, slug, locks, session_id, sections):
+    """Reason when the batch zone of `slug` overlaps a zone locked by ANOTHER session
+    (any batch: a same-batch zone held by someone else is a collision too), else None."""
+    mine = section["zone_paths"]
+    for zp, header, other, since in _locked_zones_by_others(sections, locks, session_id):
+        if any(_path_overlaps(x, zp) for x in mine):
+            return (f"Zone collision — `{slug}` (zone of \"{section['header']}\") overlaps `{zp}` of the active batch "
+                    f"\"{header}\" held by another session (since {since}). Pick another batch.")
+    return None
+
+
+def _worktree_for_branch(branch):
+    """Path of the worktree that has `branch` checked out, else None (`git worktree list --porcelain`)."""
+    out = _git_out("worktree", "list", "--porcelain")
+    cur, prunable = None, False
+    for line in (out or "").splitlines():
+        if line.startswith("worktree "):
+            cur, prunable = line[9:].strip(), False
+        elif line.startswith("prunable"):
+            prunable = True
+        elif line.startswith("branch ") and line[7:].strip() == f"refs/heads/{branch}":
+            # a deleted directory is not a worktree to reuse: `_ensure_worktree` prunes it and re-adds
+            return None if prunable or not pathlib.Path(cur).is_dir() else cur
+    return None
+
+
+def _ensure_worktree(wt_rel, branch):
+    """Reuse the worktree holding `branch`, else create it (`git worktree add`: the existing branch, or a new
+    one off main/master). Returns (path, reused, branch_created, error)."""
+    found = _worktree_for_branch(branch)
+    if found:
+        return found, True, False, None
+    path = (MAIN_ROOT / wt_rel).resolve()
+    _git_out("worktree", "prune")  # drops entries whose directory is gone, so the branch is free again
+
+    def has(ref):
+        return _git_out("rev-parse", "--verify", "--quiet", f"refs/heads/{ref}") is not None
+    created = not has(branch)
+    cmd = ["git", "worktree", "add", str(path), branch]
+    if created:
+        cmd = ["git", "worktree", "add", "-b", branch, str(path), next((b for b in ("main", "master") if has(b)), "main")]
+    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       stdin=subprocess.DEVNULL, timeout=120)
+    if r.returncode != 0:
+        return None, False, False, "git worktree add failed: " + (r.stderr.strip() or r.stdout.strip())[:300]
+    return path.as_posix(), False, created, None
+
+
+def _move_task_file(slug, worktree):
+    """TODO -> CURRENT_TASKS. A file tracked in the worktree's branch goes through `git mv` there (one
+    rename in the batch history); otherwise (untracked/ignored, or absent from that branch) a plain move
+    in ROOT. Already moved in the worktree (restart after a worktree-only move) = no-op.
+    Returns an error or None."""
+    src, dst = DIRS["TODO"] / slug, DIRS["CURRENT_TASKS"] / slug
+    rel_src, rel_dst = f"crew/TODO/{slug}", f"crew/CURRENT_TASKS/{slug}"
+    try:
+        if worktree:
+            wt = pathlib.Path(worktree)
+            if (wt / rel_dst).is_file():
+                return None
+            if (wt / rel_src).is_file() and _git_tracked(rel_src, worktree):
+                r = subprocess.run(["git", "mv", rel_src, rel_dst], cwd=worktree, capture_output=True,
+                                   text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
+                return None if r.returncode == 0 else "git mv failed: " + (r.stderr.strip() or r.stdout.strip())[:300]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(str(src), str(dst))
+    except OSError as e:
+        return f"move failed: {e}"
+    return None
+
+
+def _remove_task_from_session(locks, session_id, slug):
+    """Drops `slug` from the session's tasks, and the session entry once it has none left."""
+    info = locks.get("sessions", {}).get(session_id)
+    if info and slug in info.get("tasks", []):
+        info["tasks"].remove(slug)
+        if not info["tasks"]:
+            locks["sessions"].pop(session_id, None)
+        return True
+    return False
+
+
+def _drop_lock(slug, session_id):
+    """Rollback of a lock taken by `start_task`."""
+    with LocksMutex():
+        locks = load_locks()
+        if _remove_task_from_session(locks, session_id, slug):
+            save_locks(locks)
+            regen_batch_locks_md(load_sections(), locks, active_task_slugs())
+
+
+def _remove_worktree(worktree, branch=None):
+    """Undo of a worktree created by `start_task`; `branch` only for a branch that call created (a
+    pre-existing one keeps its commits)."""
+    for cmd in (["worktree", "remove", "--force", worktree], ["branch", "-D", branch] if branch else None):
+        if cmd:
+            subprocess.run(["git", *cmd], cwd=str(ROOT), capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+
+
+def start_task(slug, session_id=None):
+    """`crew_hook.py start <task>`: the whole /crew-start lock + claim + worktree + move in one call.
+    Under LocksMutex (never through the PreToolUse pre-filter, a `git mv` run here does not
+    match `*mv*CURRENT_TASKS*`): lock + batch-neighbour and zone collision checks BEFORE any git write,
+    then the remote claim (opt-in), the worktree (reuse or create), and the TODO -> CURRENT_TASKS move.
+    Resume (already in CURRENT_TASKS) = lock/claim refresh + worktree, no move. Any refusal undoes what
+    this call added (never what a resumed session already owned).
+    JSON: {ok, task, action, batch, worktree, worktree_reused, branch, claimed, warnings[], rename_hint}
+    or {ok: false, reason}."""
+    slug = slug if slug.endswith(".md") else slug + ".md"
+    if not _claims_valid_slug(slug):
+        return {"ok": False, "reason": f"invalid task slug: {slug}"}
+    session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not session_id:
+        return {"ok": False, "reason": "no session id (CLAUDE_CODE_SESSION_ID unset, pass --session)"}
+    undo = []  # closures for what THIS call added, run in reverse: a resume never loses what it already owned
+
+    def fail(reason, **extra):
+        for step in reversed(undo):
+            step()
+        return {"ok": False, "reason": reason, **extra}
+
+    resume = (DIRS["CURRENT_TASKS"] / slug).is_file()
+    claims_on = claims_enabled()
+    todo = DIRS["TODO"] / slug
+    if not resume and not todo.is_file():
+        if claims_on:
+            m = claims_materialize(slug)  # local-first, fetches only when the entry is missing
+            if not m.get("ok"):
+                return {"ok": False, "reason": m.get("reason", "materialize failed")}
+            undo.append(lambda: todo.unlink(missing_ok=True))
+        if not todo.is_file():
+            return {"ok": False, "reason": f"`{slug}` is neither in CURRENT_TASKS/ nor in TODO/"}
+    sections = load_sections()
+    section = find_section_for(slug, sections)
+    if section is None:
+        return fail(f"`{slug}` is in no batch of CLAUDE_BATCH.md (classify it first)")
+    if not section["zone_paths"]:
+        return fail(f"batch \"{section['header']}\" has no `Zone :`")
+    wt_rel, branch = _worktree_paths_for(section["header"])
+    reason, held = _try_claim_lock(
+        slug, session_id, "resume" if resume else "start", sections,
+        lambda locks: (check_batch_collisions({slug}, sections, locks, session_id)
+                       or _zone_collision(section, slug, locks, session_id, sections)),
+        lambda locks: regen_batch_locks_md(sections, locks, active_task_slugs() | {slug}))
+    if reason:
+        return fail(reason)
+    if not held:
+        undo.append(lambda: _drop_lock(slug, session_id))
+    claimed, warnings = False, []
+    if claims_on:
+        c = claims_claim(slug, session_id, _batch_key(section["header"]), sorted(section["zone_paths"]), branch)
+        if c.get("ok") and c.get("offline"):
+            warnings.append("remote claims not verified (offline)")
+        elif c.get("ok"):
+            claimed = True
+            if not held:
+                undo.append(lambda: claims_release(slug))
+        else:
+            return fail(c.get("reason") or "remote claim refused", claim=c)
+    wt, reused, branch_new, err = _ensure_worktree(wt_rel, branch)
+    if err:
+        return fail(err)
+    if not reused:
+        undo.append(lambda: _remove_worktree(wt, branch if branch_new else None))
+    if not resume:
+        err = _move_task_file(slug, wt)
+        if err:
+            return fail(err)
+    return {"ok": True, "task": slug, "action": "resume" if resume else "start",
+            "batch": _batch_key(section["header"]), "worktree": wt, "worktree_reused": reused, "branch": branch,
+            "claimed": claimed, "warnings": warnings,
+            "rename_hint": None if resume else f"/rename {slug[:-3]}"}
+
+
+def start_cli(argv):
+    try:
+        opts, pos = _opts(argv, {"session"})
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if len(pos) != 1:
+        return {"ok": False, "error": "usage: start <task-slug> [--session <id>]"}
+    return start_task(pos[0], opts.get("session"))
+
+
 def _utf8_stdout():
     """JSON in UTF-8 whatever the console (cp1252 on Windows): the titles come from other devs."""
     if hasattr(sys.stdout, "reconfigure"):
@@ -3212,6 +3406,13 @@ def main():
     if cmd == "close":
         _utf8_stdout()
         print(json.dumps(close_cli(sys.argv[2:]), ensure_ascii=False))
+        return
+    if cmd == "start":
+        _utf8_stdout()
+        r = start_cli(sys.argv[2:])
+        print(json.dumps(r, ensure_ascii=False))
+        if not r.get("ok"):
+            sys.exit(1)
         return
     if cmd in JSON_REPORTS:
         _utf8_stdout()
