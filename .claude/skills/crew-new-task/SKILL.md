@@ -78,7 +78,8 @@ would create a phantom `crew/` there.
      existing batch → `grep -n "^## "` and Read only that section before the
      Edit). No subagent.
    - **`manager`** — **≥2 tasks**, or zone / batch attachment ambiguous:
-     dispatch **a single** `Agent({subagent_type: "manager"})` with the template
+     dispatch **a single** `Agent({subagent_type: "manager"})` (default `sonnet`: it
+     structures and writes; `LIFECYCLE.md` § Subagent model routing) with the template
      below. No `manager` persona in this project → inline.
 4. **Planning checklist** (also after a `manager` run; done by you, no extra
    agent):

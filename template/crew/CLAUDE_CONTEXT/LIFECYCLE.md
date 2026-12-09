@@ -73,6 +73,21 @@ Personas never implement; doubt between two → the one closest to the core of t
 
 **Persona duplicate**: `agents/` (source of the crew-mates plugin, served via `${CLAUDE_PLUGIN_ROOT}`) and `.claude/agents/` (copy for bootstrapped projects in manual clone mode) have the same content; a project uses only one of them. In this repo (which is the source) both coexist by construction; never install the plugin **and** keep `.claude/agents/` in a client project (the personas would appear twice).
 
+## Subagent model routing (phase → model)
+
+`Agent({model: ...})` overrides the agent file's `model:`; unset, a subagent inherits the session model. Determinism first: a script (`crew_hook.py`, `crew_update.py --report`…) beats any model; this table only covers what a script cannot do.
+
+| Phase | Model | Why |
+|---|---|---|
+| File/code search, exploration (`Explore`) | `haiku` | locating, no judgment |
+| `crew-close-task` review, standard | `sonnet` | subtle bugs missed by haiku |
+| `manager` (incl. `classify`: zone completeness feeds anti-collision), `comms`, `seo`, `social` | `sonnet` | writing/structuring, judgment on zones |
+| Review deep, `architect`, `ceo`, `designer`, auth/secrets/security | session model | arbitration, high cost of error |
+
+Review passes: `crew-close-task` step 3 is the authority (quick = no subagent; standard = `sonnet`; deep = session model, then `simplify`); this table does not override it.
+
+Never route a judgment phase (review standard/deep, architect, ceo, security) to `haiku`. A haiku routing is kept only after being checked by hand on 2+ real cases. Pilot 2026-12-09 (1 case each): `Explore` on haiku was correct (kept, still to confirm on a 2nd case); `classify` on haiku returned incomplete zones (source file only, no mirror) → rejected.
+
 ## Names: English canonical, French legacy still honored
 
 Files: `HISTORY.md`, `HISTORY_ARCHIVE.md`, `TASK_CHANGELOG.md`, `LIFECYCLE.md`; sections/labels: `## Unsorted`

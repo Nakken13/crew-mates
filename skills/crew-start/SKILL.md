@@ -53,7 +53,9 @@ repo root (`git rev-parse --show-toplevel`), never from the current cwd
    - `start` → step 3.
    - `classify` → `TODO/` tasks have neither batch nor zone (`unclassified`):
      dispatch `Agent({subagent_type: "manager"})` to classify them (impact zone +
-     batch; the manager applies § Batching itself), then rerun step 1.
+     batch; the manager applies § Batching itself — keep its default model: a
+     haiku pilot returned incomplete zones, see `LIFECYCLE.md` § Subagent model
+     routing), then rerun step 1.
    - `none` → nothing startable: tell the user why from `skipped` (lock, active
      batch, overlap) or "TODO empty", and stop. The only case where the skill
      stops without having coded.
