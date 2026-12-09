@@ -118,22 +118,25 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
 6. **Integrate the batch worktree**, if the session works from a
    `../<repo-name>-batch-<slug>/` worktree on the `crew/batch-<slug>` branch
    (physical isolation set up by `/crew-start`, see
-   `docs/superpowers/specs/2026-08-22-worktree-batch-isolation-design.md`):
-   - If **other tasks of the same batch** remain in `crew/CURRENT_TASKS/` (batch
-     not fully finished) → do not touch the worktree, it is still in use. Stop
-     there for this section.
-   - Otherwise (batch fully finished): `git rebase main` on the
-     `crew/batch-<slug>` branch (strictly local rebase — no `git fetch`, no
-     remote is assumed to exist).
-     - Clean rebase → fast-forward merge into `main`, then
-       `git worktree remove ../<repo-name>-batch-<slug>` and
-       `git branch -d crew/batch-<slug>`. `cd` back to the main checkout before
-       continuing.
-     - Rebase conflict → `git rebase --abort`, leave the worktree and branch
-       intact, list the conflicting files to the user for manual resolution. Do
-       not try to remove the session entry from `crew_lock.json` by hand:
-       `crew/crew_hook.py` already cleans it up on its own (Stop/SessionEnd) —
-       the code work is done even if the integration is not yet.
+   `docs/superpowers/specs/2026-08-22-worktree-batch-isolation-design.md`).
+   One call, from the main checkout or the worktree (`$HOOK`: see step 1):
+
+   ```bash
+   CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" close <slug> --phase post
+   ```
+
+   JSON `{ok, integrated, remaining[], conflicts[], reason, warnings[]}`. The
+   script does the rebase/merge/removal itself (strictly local, no `git fetch`):
+   - `remaining` not empty → other tasks of the batch are still in
+     `CURRENT_TASKS/` or `PAUSED/`: nothing touched, the worktree stays in use.
+   - `integrated: true` → rebased on main, fast-forwarded, worktree removed and
+     branch deleted. `cd` back to the main checkout before continuing.
+   - `conflicts` not empty → the rebase was aborted, worktree and branch intact:
+     list those files to the user for manual resolution. Do not edit
+     `crew_lock.json` by hand (`crew_hook.py` cleans it on Stop/SessionEnd) —
+     the code work is done even if the integration is not yet.
+   - `ok: false` otherwise (`reason`: dirty worktree, main checkout off `main`,
+     failed fast-forward) → nothing was merged; report it, do not force.
 7. Report: implementation files/commit (step 4, or its noted no-op), what was
    written to history, test files created (IA/DEV), batch updated, and the fate
    of the batch worktree (kept because batch not finished / merged and removed /

@@ -3428,3 +3428,73 @@ def test_start_invalid_slug_and_missing_session(startrepo, monkeypatch):
     monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
     assert "invalid" in h.start_task("../x.md", "S1")["reason"]
     assert "session" in h.start_task("a1.md")["reason"]
+
+
+# --- close <slug> --phase post: batch worktree integration ----------
+
+@pytest.fixture
+def integrepo(startrepo):
+    """Batch A started (a1 in CURRENT_TASKS, worktree + branch crew/batch-a), a1's work committed on the branch."""
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"]
+    wt = pathlib.Path(r["worktree"])
+    _git(wt, "config", "user.email", "t@t.local")
+    _git(wt, "config", "user.name", "t")
+    (wt / "feature.txt").write_text("work\n", encoding="utf-8")
+    _git(wt, "add", "feature.txt")
+    _git(wt, "commit", "-qm", "feat: a1")
+    (dirs["CURRENT_TASKS"] / "a1.md").unlink()  # closed: the Stop hook already removed the task file
+    return root, dirs, wt
+
+
+def test_integrate_clean_fast_forwards_main_and_removes_worktree_and_branch(integrepo):
+    root, dirs, wt = integrepo
+    _git(root, "commit", "--allow-empty", "-qm", "main moved on")  # forces a real rebase
+    r = h.close_post("a1.md")
+    assert r["ok"] and r["integrated"] is True and r["branch"] == "crew/batch-a"
+    assert (root / "feature.txt").is_file()
+    assert not wt.exists() and _git(root, "branch", "--list", "crew/batch-a").stdout.strip() == ""
+    assert _git(root, "log", "--format=%s", "-3").stdout.split("\n")[:2] == ["feat: a1", "main moved on"]  # linear
+
+
+def test_integrate_does_nothing_while_other_tasks_of_the_batch_remain(integrepo):
+    root, dirs, wt = integrepo
+    _put(dirs, "CURRENT_TASKS", "a2.md")
+    r = h.close_post("a1.md")
+    assert r["ok"] and r["integrated"] is False and r["remaining"] == ["a2.md"]
+    assert wt.is_dir() and not (root / "feature.txt").exists()
+    (dirs["CURRENT_TASKS"] / "a2.md").rename(dirs["PAUSED"] / "a2.md")  # paused counts as remaining too
+    assert h.close_post("a1.md")["remaining"] == ["a2.md"]
+
+
+def test_integrate_conflict_aborts_rebase_and_lists_files(integrepo):
+    root, dirs, wt = integrepo
+    (root / "feature.txt").write_text("other\n", encoding="utf-8")
+    _git(root, "add", "feature.txt")
+    _git(root, "commit", "-qm", "main: same file")
+    r = h.close_post("a1.md")
+    assert not r["ok"] and r["integrated"] is False and r["conflicts"] == ["feature.txt"]
+    assert wt.is_dir() and _git(root, "branch", "--list", "crew/batch-a").stdout.strip()
+    assert not (pathlib.Path(_git(wt, "rev-parse", "--git-dir").stdout.strip()) / "rebase-merge").exists()
+    assert _git(wt, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_integrate_refuses_a_dirty_worktree_without_touching_anything(integrepo):
+    root, dirs, wt = integrepo
+    (wt / "feature.txt").write_text("uncommitted\n", encoding="utf-8")
+    r = h.close_post("a1.md")
+    assert not r["ok"] and "uncommitted" in r["reason"] and wt.is_dir()
+    assert not (root / "feature.txt").exists()
+
+
+def test_integrate_without_a_worktree_is_a_noop(startrepo):
+    root, dirs, ctx = startrepo
+    r = h.close_post("a1.md")
+    assert r["ok"] and r["integrated"] is False and "no worktree" in r["reason"]
+
+
+def test_integrate_unknown_batch_and_cli_usage(startrepo, capsys):
+    assert not h.close_post("nope.md")["ok"]
+    assert not h.close_cli(["a1.md", "--phase", "bogus"])["ok"]

@@ -3189,14 +3189,76 @@ def close_pre(slug, base=None):
             "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir())}
 
 
+def _git_run(cwd, *args):
+    """(returncode, stdout, stderr) of a git command in `cwd`; never raises."""
+    try:
+        r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", stdin=subprocess.DEVNULL, timeout=120)
+    except Exception as e:
+        return 1, "", str(e)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def close_post(slug):
+    """`close <slug> --phase post`: /crew-close-task step 6, integrate the batch worktree once the batch is done.
+    Other tasks of the batch still in CURRENT_TASKS/ or PAUSED/ -> nothing touched. Else: `git rebase <main>` in
+    the worktree, ff-merge into the main checkout, `worktree remove`, `branch -d`. A conflict aborts the rebase
+    and lists the files; a dirty worktree or main checkout is refused before any git write (never half-done).
+    JSON: {ok, integrated, task, batch, branch, worktree, remaining[], conflicts[], reason}."""
+    name = slug if slug.endswith(".md") else slug + ".md"
+    section = find_section_for(name, load_sections())
+    if section is None:
+        return {"ok": False, "integrated": False, "reason": f"`{name}` is in no batch of CLAUDE_BATCH.md"}
+    wt_rel, branch = _worktree_paths_for(section["header"])
+    out = {"ok": True, "integrated": False, "task": name, "batch": _batch_key(section["header"]),
+           "branch": branch, "worktree": None, "remaining": [], "conflicts": []}
+    remaining = sorted(s for s in section["slugs"] if s != name
+                       and any((DIRS[d] / s).is_file() for d in ("CURRENT_TASKS", "PAUSED")))
+    if remaining:
+        return {**out, "remaining": remaining, "reason": "other tasks of the batch are still open: worktree kept"}
+    wt = _worktree_for_branch(branch)
+    if not wt:
+        return {**out, "reason": "no worktree on this batch's branch: nothing to integrate"}
+    out["worktree"] = wt
+
+    def refuse(reason, **extra):
+        return {**out, "ok": False, "reason": reason, **extra}
+    main = next((b for b in ("main", "master")
+                 if _git_run(MAIN_ROOT, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}")[0] == 0), None)
+    if main is None:
+        return refuse("no main/master branch to integrate into")
+    if _git_run(MAIN_ROOT, "symbolic-ref", "--short", "HEAD")[1] != main:
+        return refuse(f"the main checkout is not on `{main}`: switch it back, then rerun")
+    rc, status, _ = _git_run(wt, "status", "--porcelain", "--untracked-files=no")
+    if rc != 0 or status:  # the main checkout is not checked: its crew bookkeeping is routinely dirty, `--ff-only` says if it matters
+        return refuse("the worktree has uncommitted tracked changes: commit or stash them, then rerun")
+    rc, _, err = _git_run(wt, "rebase", main)
+    if rc != 0:
+        _, files, _ = _git_run(wt, "diff", "--name-only", "--diff-filter=U")
+        _git_run(wt, "rebase", "--abort")
+        return refuse("rebase conflict: aborted, worktree and branch left intact for manual resolution",
+                      conflicts=sorted(f for f in files.splitlines() if f), detail=err[:300])
+    rc, _, err = _git_run(MAIN_ROOT, "merge", "--ff-only", branch)
+    if rc != 0:
+        return refuse("fast-forward merge into main failed: worktree and branch kept", detail=err[:300])
+    rc, _, err = _git_run(MAIN_ROOT, "worktree", "remove", wt)
+    if rc != 0:
+        return {**out, "integrated": True, "warnings": ["merged, but `worktree remove` failed: " + err[:300]]}
+    rc, _, err = _git_run(MAIN_ROOT, "branch", "-d", branch)
+    if rc != 0:
+        return {**out, "integrated": True, "warnings": ["merged, but `branch -d` failed: " + err[:300]]}
+    return {**out, "integrated": True}
+
+
 def close_cli(argv):
     try:
         opts, pos = _opts(argv, {"phase", "base"})
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    if len(pos) != 1 or opts.get("phase") != "pre":
-        return {"ok": False, "error": "usage: close <task-slug> --phase pre [--base <ref>]"}
-    return close_pre(pos[0], opts.get("base"))
+    phase = opts.get("phase")
+    if len(pos) != 1 or phase not in ("pre", "post"):
+        return {"ok": False, "error": "usage: close <task-slug> --phase pre [--base <ref>] | --phase post"}
+    return close_pre(pos[0], opts.get("base")) if phase == "pre" else close_post(pos[0])
 
 
 def _zone_collision(section, slug, locks, session_id, sections):
