@@ -236,7 +236,7 @@ export function register(on: ModRegistrar): void {
   registerUsageBand(registrar);
   registerCrewCountBand(registrar);
   registerCrewVersionCommand(on);
-  registerCrewCountCommand(on);
+  registerCrewCountCommand(on, () => envCache.CLAUDE_PROJECT_DIR);
 
   on('session.start', async ($, e, next) => {
     await refreshEnvCache($, (e as { cwd?: string }).cwd);

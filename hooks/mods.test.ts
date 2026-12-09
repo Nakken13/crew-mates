@@ -1179,9 +1179,11 @@ describe('/crew-version mod command (0-token, same text as the crew-version skil
 describe('/crew-count mod command (0-token, same report as the crew-count skill)', () => {
   const run = async (proc: unknown, plugin: unknown = { root: 'plug' }) => {
     const h = createHarness();
+    (h.api.env as { get: unknown }).get = async () => undefined; // as in the real host: no raw CLAUDE_PROJECT_DIR
     const api = h.api as unknown as Record<string, unknown>;
     api.plugin = plugin;
     if (proc !== undefined) api.process = proc;
+    await h.emit('session.start', { sessionId: 'sess-cnt-run', cwd: '/repo' });
     return h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count');
   };
 
@@ -1201,16 +1203,18 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
     const inits: any[] = [];
     const proc = { run: async (_a: string[], init: any) => (inits.push(init), { exitCode: 0, stdout: '{"report":"r"}', stderr: '' }) };
     const h = createHarness();
+    (h.api.env as { get: unknown }).get = async () => undefined; // as in the real host: no raw CLAUDE_PROJECT_DIR
     const api = h.api as unknown as Record<string, any>;
     api.plugin = { root: 'plug' };
     api.process = proc;
-    api.env = { get: async (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? '/repo' : undefined) };
+    await h.emit('session.start', { sessionId: 'sess-cnt-env', cwd: '/repo' }); // raw env unset: the session cwd is the project
     await h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count');
-    expect(inits[0]).toMatchObject({ cwd: 'plug', env: { CLAUDE_PROJECT_DIR: '/repo' }, timeoutMs: 10_000 });
-    api.env = { get: async () => undefined };
+    expect(inits.at(-1)).toMatchObject({ cwd: 'plug', env: { CLAUDE_PROJECT_DIR: '/repo' }, timeoutMs: 10_000 });
+    await h.emit('session.start', { sessionId: 'sess-cnt-none' }); // no env, no cwd
+    const spawned = inits.length; // the band may also spawn at session.start
     const res = (await h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count')) as { text: string };
     expect(res.text).toContain('no project root');
-    expect(inits.length).toBe(1);
+    expect(inits.length).toBe(spawned);
   });
 
   test('falls back to the next interpreter, then reports unavailable, never throws', async () => {
@@ -1227,9 +1231,11 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
 
   test('/crew-status runs the status subcommand', async () => {
     const h = createHarness();
+    (h.api.env as { get: unknown }).get = async () => undefined; // as in the real host: no raw CLAUDE_PROJECT_DIR
     const calls: string[][] = [];
     const api = h.api as unknown as Record<string, unknown>;
     api.plugin = { root: 'plug' };
+    await h.emit('session.start', { sessionId: 'sess-cnt-st', cwd: '/repo' });
     api.process = { run: async (argv: string[]) => (calls.push(argv), { exitCode: 0, stdout: '{"report":"**Crew status**"}', stderr: '' }) };
     expect(await h.emit('command.run', { command: 'crew-status', args: '' }, 'command=crew-status')).toEqual({ text: '**Crew status**' });
     expect(calls[0].slice(1)).toEqual(['plug/scripts/crew_hook.py', 'status']);
@@ -1237,6 +1243,7 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
 
   test('registered as a slash command at session start', async () => {
     const h = createHarness();
+    (h.api.env as { get: unknown }).get = async () => undefined; // as in the real host: no raw CLAUDE_PROJECT_DIR
     await h.emit('session.start', { sessionId: 'sess-cnt-1' });
     expect(h.registeredCommands).toEqual(expect.arrayContaining(['crew-count', 'crew-status']));
     await h.emit('session.end', { sessionId: 'sess-cnt-1' });

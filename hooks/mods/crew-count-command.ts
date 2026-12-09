@@ -46,11 +46,12 @@ export async function runCrewReport(
   return `${unavailable} (${last.replace(/\s+/g, ' ').slice(0, 70)})`;
 }
 
-export function registerCrewCountCommand(on: ModRegistrar): void {
+/** `projectDir`: the session's project root (env, else the session cwd): the raw env is not set in a command context. */
+export function registerCrewCountCommand(on: ModRegistrar, projectDir: () => string | undefined): void {
   for (const [command, sub] of [[CREW_COUNT_COMMAND, 'count'], [CREW_STATUS_COMMAND, 'status']] as const) {
     on('command.run', { command }, async ($) => {
       const root = ($ as any).plugin.root; // a string; spelled plainly (the validator refuses optional access on `$`)
-      const project = String((await $.env.get('CLAUDE_PROJECT_DIR')) || '');
+      const project = projectDir() || '';
       const run: Runner = (argv, init) => ($ as any).process.run(argv, init);
       return { text: await runCrewReport(sub, run, typeof root === 'string' ? root : undefined, project) };
     });
