@@ -1175,3 +1175,54 @@ describe('/crew-version mod command (0-token, same text as the crew-version skil
     await h.emit('session.end', { sessionId: 'sess-ver-1' });
   });
 });
+
+describe('/crew-count mod command (0-token, same report as the crew-count skill)', () => {
+  const run = async (proc: unknown, plugin: unknown = { root: 'plug' }) => {
+    const h = createHarness();
+    const api = h.api as unknown as Record<string, unknown>;
+    api.plugin = plugin;
+    if (proc !== undefined) api.process = proc;
+    return h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count');
+  };
+
+  test('prints the report field of crew_hook.py count', async () => {
+    const calls: string[][] = [];
+    const res = await run({
+      run: async (argv: string[]) => {
+        calls.push(argv);
+        return { exitCode: 0, stdout: JSON.stringify({ report: '**2 terminals**' }), stderr: '' };
+      },
+    });
+    expect(res).toEqual({ text: '**2 terminals**' });
+    expect(calls[0].slice(1)).toEqual(['plug/scripts/crew_hook.py', 'count']);
+  });
+
+  test('falls back to the next interpreter, then reports unavailable, never throws', async () => {
+    let n = 0;
+    const ok = await run({
+      run: async () => (n++ === 0 ? { exitCode: 127, stdout: '', stderr: 'nope' } : { exitCode: 0, stdout: '{"report":"r"}', stderr: '' }),
+    });
+    expect(ok).toEqual({ text: 'r' });
+    const bad = (await run({ run: async () => ({ exitCode: 0, stdout: 'not json', stderr: '' }) })) as { text: string };
+    expect(bad.text).toContain('crew-count unavailable');
+    const none = (await run(undefined, {})) as { text: string };
+    expect(none.text).toContain('crew-count unavailable');
+  });
+
+  test('/crew-status runs the status subcommand', async () => {
+    const h = createHarness();
+    const calls: string[][] = [];
+    const api = h.api as unknown as Record<string, unknown>;
+    api.plugin = { root: 'plug' };
+    api.process = { run: async (argv: string[]) => (calls.push(argv), { exitCode: 0, stdout: '{"report":"**Crew status**"}', stderr: '' }) };
+    expect(await h.emit('command.run', { command: 'crew-status', args: '' }, 'command=crew-status')).toEqual({ text: '**Crew status**' });
+    expect(calls[0].slice(1)).toEqual(['plug/scripts/crew_hook.py', 'status']);
+  });
+
+  test('registered as a slash command at session start', async () => {
+    const h = createHarness();
+    await h.emit('session.start', { sessionId: 'sess-cnt-1' });
+    expect(h.registeredCommands).toEqual(expect.arrayContaining(['crew-count', 'crew-status']));
+    await h.emit('session.end', { sessionId: 'sess-cnt-1' });
+  });
+});
