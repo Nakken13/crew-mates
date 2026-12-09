@@ -3498,3 +3498,22 @@ def test_integrate_without_a_worktree_is_a_noop(startrepo):
 def test_integrate_unknown_batch_and_cli_usage(startrepo, capsys):
     assert not h.close_post("nope.md")["ok"]
     assert not h.close_cli(["a1.md", "--phase", "bogus"])["ok"]
+
+
+def test_integrate_refuses_untracked_files_and_a_shell_inside_the_worktree(integrepo, monkeypatch):
+    root, dirs, wt = integrepo
+    (wt / "scratch.txt").write_text("x\n", encoding="utf-8")
+    r = h.close_post("a1.md")
+    assert not r["ok"] and "untracked" in r["reason"] and wt.is_dir()
+    (wt / "scratch.txt").unlink()
+    monkeypatch.chdir(wt)
+    r = h.close_post("a1.md")
+    assert not r["ok"] and "inside the worktree" in r["reason"] and wt.is_dir()
+
+
+def test_integrate_sees_a_sibling_task_that_only_exists_in_the_other_checkout(integrepo, monkeypatch):
+    root, dirs, wt = integrepo
+    (wt / "crew" / "PAUSED").mkdir(parents=True, exist_ok=True)
+    (wt / "crew" / "PAUSED" / "a2.md").write_text("# T\n", encoding="utf-8")  # only in the worktree
+    r = h.close_post("a1.md")
+    assert r["ok"] and r["integrated"] is False and r["remaining"] == ["a2.md"] and wt.is_dir()

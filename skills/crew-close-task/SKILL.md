@@ -119,7 +119,8 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    `../<repo-name>-batch-<slug>/` worktree on the `crew/batch-<slug>` branch
    (physical isolation set up by `/crew-start`, see
    `docs/superpowers/specs/2026-08-22-worktree-batch-isolation-design.md`).
-   One call, from the main checkout or the worktree (`$HOOK`: see step 1):
+   One call, **from the main checkout** (`cd` there first, `ROOT` = the main checkout; the
+   script refuses a shell inside the worktree it must remove) (`$HOOK`: see step 1):
 
    ```bash
    CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" close <slug> --phase post
@@ -135,8 +136,8 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
      list those files to the user for manual resolution. Do not edit
      `crew_lock.json` by hand (`crew_hook.py` cleans it on Stop/SessionEnd) —
      the code work is done even if the integration is not yet.
-   - `ok: false` otherwise (`reason`: dirty worktree, main checkout off `main`,
-     failed fast-forward) → nothing was merged; report it, do not force.
+   - `ok: false` otherwise (`reason`: dirty/untracked worktree, shell inside it,
+     main checkout off `main`, failed fast-forward, non-conflict rebase failure) → nothing was merged; report it, do not force.
 7. Report: implementation files/commit (step 4, or its noted no-op), what was
    written to history, test files created (IA/DEV), batch updated, and the fate
    of the batch worktree (kept because batch not finished / merged and removed /

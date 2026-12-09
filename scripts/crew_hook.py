@@ -3212,11 +3212,13 @@ def close_post(slug):
     wt_rel, branch = _worktree_paths_for(section["header"])
     out = {"ok": True, "integrated": False, "task": name, "batch": _batch_key(section["header"]),
            "branch": branch, "worktree": None, "remaining": [], "conflicts": []}
+    wt = _worktree_for_branch(branch)
+    # an untracked/ignored sibling task can live in only one checkout (plain move in ROOT): look in all of them
+    bases = {ROOT, MAIN_ROOT, *([pathlib.Path(wt)] if wt else [])}
     remaining = sorted(s for s in section["slugs"] if s != name
-                       and any((DIRS[d] / s).is_file() for d in ("CURRENT_TASKS", "PAUSED")))
+                       and any((b / "crew" / d / s).is_file() for b in bases for d in ("CURRENT_TASKS", "PAUSED")))
     if remaining:
         return {**out, "remaining": remaining, "reason": "other tasks of the batch are still open: worktree kept"}
-    wt = _worktree_for_branch(branch)
     if not wt:
         return {**out, "reason": "no worktree on this batch's branch: nothing to integrate"}
     out["worktree"] = wt
@@ -3229,15 +3231,25 @@ def close_post(slug):
         return refuse("no main/master branch to integrate into")
     if _git_run(MAIN_ROOT, "symbolic-ref", "--short", "HEAD")[1] != main:
         return refuse(f"the main checkout is not on `{main}`: switch it back, then rerun")
-    rc, status, _ = _git_run(wt, "status", "--porcelain", "--untracked-files=no")
-    if rc != 0 or status:  # the main checkout is not checked: its crew bookkeeping is routinely dirty, `--ff-only` says if it matters
-        return refuse("the worktree has uncommitted tracked changes: commit or stash them, then rerun")
+    wt_path = pathlib.Path(wt).resolve()
+    cwd = pathlib.Path.cwd().resolve()
+    if cwd == wt_path or wt_path in cwd.parents:
+        return refuse("the shell is inside the worktree (it cannot be removed from there, Windows): "
+                      "cd to the main checkout and rerun with CLAUDE_PROJECT_DIR set to it")
+    # untracked files too: `git worktree remove` refuses them AFTER the merge, a half-done state. The main
+    # checkout is not checked: its crew bookkeeping is routinely dirty, `--ff-only` says if it matters.
+    rc, status, _ = _git_run(wt, "status", "--porcelain")
+    if rc != 0 or status:
+        return refuse("the worktree has uncommitted or untracked files: commit, stash or remove them, then rerun")
     rc, _, err = _git_run(wt, "rebase", main)
     if rc != 0:
         _, files, _ = _git_run(wt, "diff", "--name-only", "--diff-filter=U")
-        _git_run(wt, "rebase", "--abort")
-        return refuse("rebase conflict: aborted, worktree and branch left intact for manual resolution",
-                      conflicts=sorted(f for f in files.splitlines() if f), detail=err[:300])
+        conflicts = sorted(f for f in files.splitlines() if f)
+        aborted = _git_run(wt, "rebase", "--abort")[0] == 0
+        why = ("rebase conflict" if conflicts else "rebase failed") + (
+            ": aborted, worktree and branch left intact for manual resolution" if aborted
+            else f": `git rebase --abort` ALSO failed, run it by hand in {wt}")
+        return refuse(why, conflicts=conflicts, detail=err[:300])
     rc, _, err = _git_run(MAIN_ROOT, "merge", "--ff-only", branch)
     if rc != 0:
         return refuse("fast-forward merge into main failed: worktree and branch kept", detail=err[:300])
