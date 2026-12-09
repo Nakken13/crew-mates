@@ -102,17 +102,18 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    - Add an entry to `crew/CLAUDE_CONTEXT/HISTORY.md`: what, when, key
      files/commits, and the tests verdict defined by the policy (omitted for
      `none`).
-   - Strike the task's line in `crew/CLAUDE_BATCH.md` (`~~`slug.md`~~`, in its
-     batch or in the `Unsorted` section) — **never delete the
-     line**: `prune_closed_batches` (`crew/crew_hook.py`) only removes a batch
-     when all its referenced tasks are struck; a line deleted instead of struck
-     leaves an orphan batch header that the automatic purge never detects.
-5bis. **Release the remote claim** (opt-in: only if
-   `crew/CLAUDE_CONTEXT/CREW_CONFIG.md` contains `remote_claims : true`,
-   otherwise skip): `python "$HOOK" claims release <slug>.md --done` (`$HOOK`:
-   see `/crew-start` step 1; removes the entry from the ref: the task is
-   finished). Offline or failure → non-blocking: report that the claim will
-   expire on its own (8 h TTL) or to retry later.
+   - **Do not strike the batch line**: the Stop hook does it
+     (`finalize_closure` in `crew/crew_hook.py`) as soon as the task is gone from
+     `CURRENT_TASKS/` AND has a `HISTORY` entry — in the exact `~~`slug.md`~~`
+     form `prune_closed_batches` expects, idempotent. Never delete the line
+     yourself (an orphan batch header would never be purged). Fallback: if
+     after the turn the line is still not struck (HISTORY committed before the
+     hook ran, hook off), strike it by hand.
+5bis. **Remote claim**: nothing to do — with `remote_claims : true`, the same
+   Stop hook releases it (`claims release <slug>.md --done`). Offline or failure
+   → non-blocking: the claim expires on its own (8 h TTL). Release by hand only
+   if the hook did not run: `python "$HOOK" claims release <slug>.md --done`
+   (`$HOOK`: see `/crew-start` step 1).
 
 6. **Integrate the batch worktree**, if the session works from a
    `../<repo-name>-batch-<slug>/` worktree on the `crew/batch-<slug>` branch

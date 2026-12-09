@@ -228,8 +228,10 @@ def process_completed_tests():
     return moved
 
 
+_TASK_LINE_HEAD = r"^[ \t]*(?:\d+\.|[-*])\s*"  # list marker of a CLAUDE_BATCH.md line
+_TASK_REF_DIR = r"`(?:[\w\-./]*/)?"            # opening backtick + optional dir prefix
 TASK_LINE_RE = re.compile(
-    r"^[ \t]*(?:\d+\.|[-*])\s*(~~)?`(?:[\w\-./]*/)?([\w\-.]+\.md)`(~~)?",
+    _TASK_LINE_HEAD + r"(~~)?" + _TASK_REF_DIR + r"([\w\-.]+\.md)`(~~)?",
     re.MULTILINE,
 )
 
@@ -1394,7 +1396,75 @@ def _closure_commit_scope(slug):
     return sorted(set(paths))
 
 
-def auto_commit_closure(finished, now_dt):
+def closed_slugs_with_history(finished):
+    """Slugs (no `.md`, sorted) of `finished` that have a matching entry in the
+    uncommitted diff of HISTORY.md — not just "the file changed somewhere": if 2
+    tasks finish the same turn and only one has a real entry, the other is not
+    returned. Shared by the closure commit and `finalize_closure`."""
+    histo_rel = str(history_file().relative_to(ROOT)).replace("\\", "/")
+    diff_text = (
+        subprocess.run(["git", "diff", "--", histo_rel], cwd=str(ROOT),
+                        capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+        + subprocess.run(["git", "diff", "--cached", "--", histo_rel], cwd=str(ROOT),
+                          capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
+    )
+    # ADDED lines only (not headers/context/removed) and the slug as a whole
+    # token: a short slug (`fix`, `md`) must not match another task's entry.
+    added = "\n".join(l[1:] for l in diff_text.splitlines()
+                      if l.startswith("+") and not l.startswith("+++"))
+    all_slugs = sorted(f[:-3] if f.endswith(".md") else f for f in finished)
+    return [s for s in all_slugs
+            if re.search(r"(?<![\w.-])" + re.escape(s) + r"(?![\w-])", added)]
+
+
+def strike_batch_lines(text, slugs):
+    """Strikes the list line of each slug in CLAUDE_BATCH.md text, in the exact
+    `~~`slug.md`~~` form `prune_closed_batches` expects (never deletes the
+    line). Idempotent: an already struck line no longer matches."""
+    for slug in slugs:
+        text = re.sub(
+            "(" + _TASK_LINE_HEAD + ")(" + _TASK_REF_DIR + re.escape(slug) + r"\.md`)",
+            r"\1~~\2~~", text, flags=re.MULTILINE)
+    return text
+
+
+def finalize_closure(finished):
+    """Deterministic closure bookkeeping, replacing the model steps 5/5bis of
+    /crew-close-task: for each finished slug WITH a HISTORY entry, strike its
+    line in CLAUDE_BATCH.md and (opt-in `remote_claims : true`) release the
+    remote claim with `--done`. Never raises (same contract as the hook).
+    Must run before `prune_closed_batches`/`auto_commit_closure`. Returns the
+    slugs handled."""
+    if not finished:
+        return []
+    try:
+        slugs = closed_slugs_with_history(finished)
+    except Exception as e:
+        sys.stderr.write(f"[finalize-closure] skipped (non-blocking): {e}\n")
+        return []
+    if not slugs:
+        return []
+    try:
+        if BATCH_FILE.exists():
+            text = BATCH_FILE.read_text(encoding="utf-8")
+            new = strike_batch_lines(text, slugs)
+            if new != text:
+                BATCH_FILE.write_text(new, encoding="utf-8")
+    except Exception as e:
+        sys.stderr.write(f"[finalize-closure] batch strike failed (non-blocking): {e}\n")
+    try:
+        if claims_enabled():
+            for slug in slugs:
+                r = claims_release(slug + ".md", done=True)
+                if isinstance(r, dict) and r.get("ok") is False:
+                    sys.stderr.write(f"[finalize-closure] claim of {slug} not released "
+                                     f"(non-blocking): {r.get('reason') or r.get('error') or r}\n")
+    except Exception as e:
+        sys.stderr.write(f"[finalize-closure] claim release failed (non-blocking): {e}\n")
+    return slugs
+
+
+def auto_commit_closure(finished, now_dt, slugs=None):
     """LOCAL-ONLY git commit (never a push) scoped to crew/, triggered
     per slug actually closed: a slug of `finished` (gone from
     CURRENT_TASKS/ this turn) is only kept if it has a matching entry
@@ -1416,19 +1486,8 @@ def auto_commit_closure(finished, now_dt):
         return
     paths = []
     try:
-        histo_rel = str(history_file().relative_to(ROOT)).replace("\\", "/")
-        diff_text = (
-            subprocess.run(["git", "diff", "--", histo_rel], cwd=str(ROOT),
-                            capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-            + subprocess.run(["git", "diff", "--cached", "--", histo_rel], cwd=str(ROOT),
-                              capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
-        )
-        all_slugs = sorted(f[:-3] if f.endswith(".md") else f for f in finished)
-        # Only keep the slugs that really have a matching entry
-        # in the HISTORY.md diff (not just "the file changed somewhere"):
-        # if 2 tasks finish the same turn and only one has a
-        # real entry, the other is not included in this commit.
-        slugs = [s for s in all_slugs if s in diff_text]
+        if slugs is None:
+            slugs = closed_slugs_with_history(finished)
         if not slugs:
             return  # no finished slug has a matching entry in HISTORY.md
         paths = sorted({p for slug in slugs for p in _closure_commit_scope(slug)})
@@ -3262,6 +3321,8 @@ def main():
         entries.append(f"- {now} 🗄️ **history archived**: `{slug}` → `{history_archive_file().name}` "
                        f"(> {HISTORIQUE_ROTATE_MONTHS} months)")
 
+    closed_slugs = finalize_closure(finished)
+
     pruned_headers = []
     if BATCH_FILE.exists():
         batch_text = BATCH_FILE.read_text(encoding="utf-8")
@@ -3408,7 +3469,7 @@ def main():
         with changelog_file().open("a", encoding="utf-8") as fh:
             fh.write(head + "\n".join(entries) + "\n")
 
-    auto_commit_closure(finished, now_dt)
+    auto_commit_closure(finished, now_dt, closed_slugs)
 
     SNAP.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
 

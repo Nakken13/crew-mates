@@ -3108,3 +3108,100 @@ def test_main_close_cli_requires_phase_pre(repo, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", ["crew_hook.py", "close", "t.md"])
     h.main()
     assert json.loads(capsys.readouterr().out)["ok"] is False
+
+
+# --- finalize_closure: strike the batch line + release the claim (no model step) ---
+
+_BATCH_TXT = (
+    "# Batching\n\n## Batch A\nZone : `x/`\n1. `my-task.md`\n2. `other-task.md`\n\n"
+    "## Unsorted\n- `loose.md` — to sort\n"
+)
+
+
+def _batch(root):
+    return (root / "crew" / "CLAUDE_BATCH.md").read_text(encoding="utf-8")
+
+
+def test_finalize_closure_strikes_batch_line_when_history_entry(repo):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _simulate_closure(root, dirs, ctx, "my-task")
+    assert h.finalize_closure({"my-task.md"}) == ["my-task"]
+    txt = _batch(root)
+    assert "1. ~~`my-task.md`~~" in txt
+    assert "2. `other-task.md`" in txt, "other lines untouched"
+
+
+def test_finalize_closure_strikes_unsorted_line_keeping_trailing_text(repo):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _simulate_closure(root, dirs, ctx, "loose")
+    h.finalize_closure({"loose.md"})
+    assert "- ~~`loose.md`~~ — to sort" in _batch(root)
+
+
+def test_finalize_closure_is_idempotent(repo):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _simulate_closure(root, dirs, ctx, "my-task")
+    h.finalize_closure({"my-task.md"})
+    once = _batch(root)
+    h.finalize_closure({"my-task.md"})
+    assert _batch(root) == once and "~~~~" not in once
+
+
+def test_finalize_closure_without_history_entry_strikes_nothing(repo):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    task = dirs["CURRENT_TASKS"] / "my-task.md"
+    task.write_text("# t\n", encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    task.unlink()  # file deleted by hand, no HISTORY entry
+    assert h.finalize_closure({"my-task.md"}) == []
+    assert _batch(root) == _BATCH_TXT
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_finalize_closure_releases_claim_only_when_enabled(repo, monkeypatch, enabled):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _simulate_closure(root, dirs, ctx, "my-task")
+    calls = []
+    monkeypatch.setattr(h, "claims_enabled", lambda: enabled)
+    monkeypatch.setattr(h, "claims_release", lambda slug, done=False: calls.append((slug, done)) or {"ok": True})
+    h.finalize_closure({"my-task.md"})
+    assert calls == ([("my-task.md", True)] if enabled else [])
+
+
+def test_finalize_closure_claim_failure_is_non_blocking(repo, monkeypatch):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _simulate_closure(root, dirs, ctx, "my-task")
+    def boom(*a, **k):
+        raise RuntimeError("offline")
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_release", boom)
+    assert h.finalize_closure({"my-task.md"}) == ["my-task"]
+    assert "~~`my-task.md`~~" in _batch(root)
+
+
+def test_strike_batch_lines_edge_cases():
+    txt = ("1. `crew/TODO/a.md`\n2. ~~`b.md`~~\n3. `data.md`\n- `a.b.md`\n- `a.md`\n")
+    out = h.strike_batch_lines(txt, ["a", "b", "a.b"])
+    assert "1. ~~`crew/TODO/a.md`~~" in out
+    assert "~~~~" not in out and out.count("~~`b.md`~~") == 1
+    assert "3. `data.md`" in out, "suffix slug must not match"
+    assert "- ~~`a.b.md`~~" in out and "- ~~`a.md`~~" in out
+    assert h.strike_batch_lines(out, ["a", "b", "a.b"]) == out
+    assert h.strike_batch_lines("1. `a.md`\r\n", ["a"]) == "1. ~~`a.md`~~\r\n"
+
+
+def test_closed_slugs_ignores_slug_only_in_diff_header(repo):
+    root, dirs, ctx = repo
+    task = dirs["CURRENT_TASKS"] / "crew.md"
+    task.write_text("# t\n", encoding="utf-8")
+    _git(root, "add", "-A"); _git(root, "commit", "-qm", "seed crew")
+    _simulate_closure(root, dirs, ctx, "my-task")
+    task.unlink()  # `crew` deleted by hand; the word only appears in the diff header path
+    assert h.closed_slugs_with_history({"my-task.md", "crew.md"}) == ["my-task"]
