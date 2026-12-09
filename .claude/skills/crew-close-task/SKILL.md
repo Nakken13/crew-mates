@@ -20,12 +20,29 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
 
 1. Identify the relevant `crew/CURRENT_TASKS/<slug>.md` file (ask which one if
    several tasks are active and the user did not say).
-2. Check that **all** `- [ ]` actions in the file are ticked `- [x]`. If not →
-   **do not continue**: list the remaining actions and stop there.
+2. **Run the pre-phase** (read-only, deterministic — one call gives steps 2-4's facts):
+
+   ```bash
+   ROOT="$(git rev-parse --show-toplevel)"
+   HOOK="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLUGIN_ROOT/scripts}"; HOOK="${HOOK:-$ROOT/crew}/crew_hook.py"
+   CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" close <slug> --phase pre
+   ```
+
+   JSON: `unticked[]`, `size`, `code_lines`, `reasons[]`, `base`, `zone[]`,
+   `files_in_zone[]`, `files_outside_zone[]`, `reviewer`. `ok: false` → read `error`.
+   A batch branch also carries the commits of the batch's earlier tasks: when
+   `base` would count them, rerun with `--base <ref>` (the commit before this
+   task's work, e.g. the previous task's closure commit).
+   Then check that **all** `- [ ]` actions are ticked: `unticked` not empty →
+   **do not continue**: list them and stop there.
 3. **Passes before closing, sized to the diff** (independent of the test
-   policy level). Pick the size from `git diff --stat` against the task's base,
-   counting **code and prompt lines only** (docs and tests in the same diff do
-   not count); when two sizes fit, take the larger; the user can force one.
+   policy level). The pre-phase's `size` is a **floor**: it is computed from the
+   diff against the merge-base with `main` (`base`, or your `--base`; none → uncommitted work vs
+   `HEAD`, flagged in `reasons`), counting **code and prompt lines only** (docs and
+   tests in the same diff do not count; a `.md` under `skills/`, `agents/`,
+   `crew/CLAUDE_CONTEXT/` or a `CLAUDE.md`/`AGENTS.md` is a prompt, any other
+   `.md` is a doc). You may **raise** it (when two sizes fit, take the larger; the
+   user can force one), **never lower** it.
 
    | Size | When | Passes |
    |---|---|---|
@@ -38,8 +55,9 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    (Read/Grep/Glob/Bash only) instead. Read that skill's `code-reviewer.md`,
    fill its placeholders, add the cleanup angles for **standard**, and pass the
    result as the `Agent` `prompt` — the template's own "You are a Senior Code
-   Reviewer…" text is fine, the agent file is generic. `subagent_type`: pick
-   from the Agent tool's agent-type list — `"crew-mates:reviewer"` when the
+   Reviewer…" text is fine, the agent file is generic. `subagent_type`: the
+   pre-phase's `reviewer` value; confirm it is in the Agent tool's agent-type
+   list, else pick from that list — `"crew-mates:reviewer"` when the
    plugin serves the agents, `"reviewer"` when the project has local
    `.claude/agents/` copies (both listed → the local `reviewer`, it is the
    project's own copy). `model` per the size table. Fall back to
@@ -56,10 +74,9 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
 4. **Commit the implementation**, once the step 3 passes are done and their
    feedback applied: `git status` to identify the files actually modified by
    **this task** (the one being closed — not another task lingering in parallel
-   in the same checkout). Cross-check this list against the `Zone :` already
-   declared for this task in `crew/CLAUDE_BATCH.md`: a file outside this zone
-   must never be added without checking — when in doubt, ask rather than
-   silently include it. Then `git add -- <these files>` and `git commit --
+   in the same checkout). The zone cross-check is already done by the pre-phase
+   (rerun it if step 3 changed files): `files_in_zone` are committed as is; ask
+   **only** about `files_outside_zone`, never silently include one. Then `git add -- <these files>` and `git commit --
    <these files>` (the scoped `git add` is needed for newly created files, which
    `git commit --` alone does not stage; never `-A`/`git add .`, never a bare
    `git commit`, never push). Distinct from and complementary to the automatic

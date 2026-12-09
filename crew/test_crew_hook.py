@@ -2894,3 +2894,217 @@ def test_new_task_state_keeps_the_lists_when_count_fails(repo, monkeypatch):
     r = h.new_task_state()
     assert r["tasks"]["TODO"] == ["a.md"]
     assert r["count"] == {"error": "RuntimeError: bad batch file"}
+
+
+# --- close <slug> --phase pre: deterministic pre-closure facts (crew-close-task steps 2-4) ---
+
+def _close_setup(repo, body="# T\nZone : `src/a/`\n- [x] done\n", slug="t.md", branch=True):
+    """Task in CURRENT_TASKS, `main` committed, work done on a feature branch."""
+    root, dirs, ctx = repo
+    _git(root, "branch", "-M", "main")
+    _put(dirs, "CURRENT_TASKS", slug, body)
+    if branch:
+        _git(root, "checkout", "-qb", "feat")
+    return root
+
+
+def _wr(root, rel, n, commit=False):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text("".join(f"line {i}\n" for i in range(n)), encoding="utf-8")
+    if commit:
+        _git(root, "add", "--", rel)
+        _git(root, "commit", "-qm", f"add {rel}")
+
+
+def test_close_pre_lists_unticked_actions(repo):
+    root = _close_setup(repo, body="# T\nZone : `src/a/`\n- [x] one\n- [ ] two\n  - [ ] three\n")
+    r = h.close_pre("t.md")
+    assert r["ok"] and r["unticked"] == ["two", "three"]
+
+
+def test_close_pre_accepts_slug_without_extension_and_unknown_task_errors(repo):
+    _close_setup(repo)
+    assert h.close_pre("t")["ok"]
+    r = h.close_pre("nope")
+    assert r["ok"] is False and "nope" in r["error"]
+
+
+@pytest.mark.parametrize("n,size", [(0, "quick"), (49, "quick"), (50, "standard"), (400, "standard"), (401, "deep")])
+def test_close_pre_size_boundaries(repo, n, size):
+    root = _close_setup(repo)
+    if n:
+        _wr(root, "src/a/mod.py", n)
+    r = h.close_pre("t.md")
+    assert (r["size"], r["code_lines"]) == (size, n)
+
+
+def test_close_pre_docs_and_tests_do_not_count(repo):
+    root = _close_setup(repo)
+    _wr(root, "src/a/mod.py", 10)
+    _wr(root, "docs/guide.md", 500)
+    _wr(root, "README.md", 500)
+    _wr(root, "src/a/test_mod.py", 500)
+    _wr(root, "web/app.test.ts", 500)
+    _wr(root, "tests/helper.py", 500)
+    r = h.close_pre("t.md")
+    assert (r["size"], r["code_lines"]) == ("quick", 10)
+
+
+def test_close_pre_prompt_markdown_counts_and_forces_standard(repo):
+    root = _close_setup(repo)
+    for rel in ("skills/x/SKILL.md", "agents/p.md", ".claude/skills/x/SKILL.md", "crew/CLAUDE_CONTEXT/RULES.md", "CLAUDE.md"):
+        _wr(root, rel, 3)
+    r = h.close_pre("t.md")
+    assert r["code_lines"] == 15 and r["size"] == "standard"
+    assert any("prompt" in x for x in r["reasons"])
+
+
+@pytest.mark.parametrize("rel", [
+    "hooks/register.ts", "scripts/x.py", "crew/crew_hook.py", ".github/workflows/ci.yml", ".claude/settings.json",
+    "src/auth/login.py", "db/migrations/001.sql", "src/payment/charge.py", "src/secrets.py"])
+def test_close_pre_sensitive_path_forces_deep(repo, rel):
+    root = _close_setup(repo)
+    _wr(root, rel, 2)
+    r = h.close_pre("t.md")
+    assert r["size"] == "deep" and any("sensitive" in x for x in r["reasons"])
+
+
+def test_close_pre_dependency_manifest_forces_standard(repo):
+    root = _close_setup(repo)
+    _wr(root, "package.json", 2)
+    assert h.close_pre("t.md")["size"] == "standard"
+
+
+def test_close_pre_counts_committed_and_untracked_work(repo):
+    root = _close_setup(repo)
+    _wr(root, "src/a/one.py", 30, commit=True)   # committed on the branch
+    _wr(root, "src/a/two.py", 30)                # untracked
+    assert h.close_pre("t.md")["code_lines"] == 60
+
+
+def test_close_pre_zone_cross_check(repo):
+    root = _close_setup(repo)
+    _wr(root, "src/a/x.py", 2)
+    _wr(root, "src/b/y.py", 2)
+    _wr(root, "crew/CLAUDE_CONTEXT/HISTORY.md", 2)  # bookkeeping: neither in nor out
+    r = h.close_pre("t.md")
+    assert r["files_in_zone"] == ["src/a/x.py"] and r["files_outside_zone"] == ["src/b/y.py"]
+
+
+def test_close_pre_zone_falls_back_to_batch_section(repo):
+    root, dirs, ctx = repo
+    _close_setup(repo, body="# T\n- [x] done\n")
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "t.md")), encoding="utf-8")
+    _wr(root, "src/a/x.py", 2)
+    _wr(root, "src/b/y.py", 2)
+    r = h.close_pre("t.md")
+    assert r["files_in_zone"] == ["src/a/x.py"] and r["files_outside_zone"] == ["src/b/y.py"]
+
+
+def test_close_pre_no_zone_declared_reports_nothing_outside(repo):
+    root = _close_setup(repo, body="# T\n- [x] done\n")
+    _wr(root, "src/b/y.py", 2)
+    r = h.close_pre("t.md")
+    assert r["zone"] == [] and r["files_outside_zone"] == []
+
+
+def test_close_pre_no_git_base_falls_back_to_head(repo):
+    root = _close_setup(repo, branch=False)
+    _git(root, "branch", "-M", "trunk")  # neither main nor master
+    _wr(root, "src/a/x.py", 60)
+    r = h.close_pre("t.md")
+    assert r["base"] is None and r["size"] == "standard" and r["code_lines"] == 60
+    assert any("no-base" in x for x in r["reasons"])
+
+
+def test_close_pre_not_a_git_repo_is_standard_floor(repo, monkeypatch, tmp_path_factory):
+    _close_setup(repo)
+    monkeypatch.setattr(h, "ROOT", tmp_path_factory.mktemp("nogit"))  # outside the fixture's repo
+    monkeypatch.setattr(h, "MAIN_ROOT", repo[0])
+    r = h.close_pre("t.md")
+    assert r["size"] == "standard" and any("no-git" in x for x in r["reasons"])
+
+
+def test_close_pre_is_deterministic_and_readonly(repo):
+    root = _close_setup(repo)
+    _wr(root, "src/a/x.py", 70)
+    before = _git(root, "status", "--porcelain").stdout
+    assert h.close_pre("t.md") == h.close_pre("t.md")
+    assert _git(root, "status", "--porcelain").stdout == before
+
+
+def test_reviewer_agent_resolution(repo, tmp_path):
+    root = repo[0]
+    assert h._reviewer_agent(root, None) == "general-purpose"
+    plugin = tmp_path / "plugin_agents"
+    plugin.mkdir()
+    (plugin / "reviewer.md").write_text("x", encoding="utf-8")
+    assert h._reviewer_agent(root, plugin) == "crew-mates:reviewer"
+    (root / ".claude" / "agents").mkdir(parents=True)
+    (root / ".claude" / "agents" / "reviewer.md").write_text("x", encoding="utf-8")
+    assert h._reviewer_agent(root, plugin) == "reviewer"  # the project's own copy wins
+
+
+def test_close_pre_base_override_ignores_earlier_commits_of_the_branch(repo):
+    root = _close_setup(repo)
+    _wr(root, "src/a/earlier.py", 300, commit=True)   # an earlier task of the same batch branch
+    mark = _git(root, "rev-parse", "HEAD").stdout.strip()
+    _wr(root, "src/a/mine.py", 5)
+    assert h.close_pre("t.md")["code_lines"] == 305
+    r = h.close_pre("t.md", base="HEAD")
+    assert (r["code_lines"], r["size"], r["base"]) == (5, "quick", mark)
+    assert h.close_pre("t.md", base="no-such-ref")["ok"] is False
+
+
+def test_close_pre_review_regressions(repo):
+    root = _close_setup(repo)
+    for rel in ("docs/author.md", "src/authors/readme.txt", "docs/guide-auth.md", "tests/test_auth.py"):
+        assert not h._is_sensitive(rel) or h._close_kind(rel) in ("doc", "test"), rel
+    assert h._close_kind("package-lock.json") == "other" and h._close_kind("LICENSE") == "other"
+    assert h._close_kind("plugins/x/skills/y/SKILL.md") == "prompt"
+    _wr(root, "src/author/x.py", 2)
+    assert h.close_pre("t.md")["size"] == "quick"          # 'author' is not 'auth'
+    _wr(root, "docs/guide-auth.md", 2)
+    _wr(root, "src/oauth/x.py", 2)
+    assert h.close_pre("t.md")["size"] == "deep"           # a real auth path still is
+    _wr(root, "src/caf\u00e9.py", 3)
+    assert "src/caf\u00e9.py" in h.close_pre("t.md")["files_outside_zone"]  # unquoted non-ASCII path
+
+
+def test_close_pre_work_committed_on_base_branch_is_flagged_not_lowered_silently(repo):
+    root = _close_setup(repo, branch=False)
+    _wr(root, "src/a/x.py", 200, commit=True)
+    r = h.close_pre("t.md")
+    assert any("base == HEAD" in x for x in r["reasons"])
+
+
+def test_close_pre_base_errors(repo, monkeypatch, tmp_path_factory):
+    _close_setup(repo)
+    assert h.close_pre("t.md", base="--output=x")["ok"] is False
+    monkeypatch.setattr(h, "ROOT", tmp_path_factory.mktemp("nogit"))
+    assert h.close_pre("t.md", base="HEAD")["ok"] is False
+
+
+def test_main_close_cli_accepts_base(repo, monkeypatch, capsys):
+    root = _close_setup(repo)
+    _wr(root, "src/a/earlier.py", 300, commit=True)
+    monkeypatch.setattr(sys, "argv", ["crew_hook.py", "close", "t.md", "--phase", "pre", "--base", "HEAD"])
+    h.main()
+    assert json.loads(capsys.readouterr().out)["code_lines"] == 0
+
+
+def test_main_close_cli_prints_json(repo, monkeypatch, capsys):
+    root = _close_setup(repo)
+    _wr(root, "src/a/x.py", 2)
+    monkeypatch.setattr(sys, "argv", ["crew_hook.py", "close", "t.md", "--phase", "pre"])
+    h.main()
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] and out["size"] == "quick"
+
+
+def test_main_close_cli_requires_phase_pre(repo, monkeypatch, capsys):
+    _close_setup(repo)
+    monkeypatch.setattr(sys, "argv", ["crew_hook.py", "close", "t.md"])
+    h.main()
+    assert json.loads(capsys.readouterr().out)["ok"] is False

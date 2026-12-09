@@ -2940,6 +2940,196 @@ def collab_cli(argv):
     return {"ok": False, "reason": "usage: collab on --name <name>|off|status|sync"}
 
 
+# --- close <slug> --phase pre: deterministic facts for /crew-close-task steps 2-4 ---
+
+CLOSE_QUICK_MAX = 50    # code/prompt lines: < 50 quick, >= 50 standard
+CLOSE_DEEP_MIN = 400    # > 400 code/prompt lines -> deep
+_SENSITIVE_PATH_RE = re.compile(  # one rule table: hook/engine scripts, CI, settings, auth/secrets/payments/migrations
+    r"(^|/)(hooks|scripts)/|^crew/.+\.py$|(^|/)\.github/workflows/|(^|/)\.gitlab-ci\.yml$"
+    r"|(^|/)settings(\.local)?\.json$|(^|/)\.claude/settings"
+    r"|(^|[/_.-])(auth|authn|authz|oauth\w*|secrets?|credentials?|crypto|encrypt\w*|payments?|migrations?)([/_.\-]|$)",
+    re.IGNORECASE)
+_DEPENDENCY_RE = re.compile(
+    r"(^|/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|requirements[^/]*\.txt|pyproject\.toml|poetry\.lock"
+    r"|Cargo\.(toml|lock)|go\.(mod|sum)|Gemfile(\.lock)?|composer\.(json|lock))$")
+_TEST_RE = re.compile(r"(^|/)(tests?|__tests__|spec)/|(^|/)test_[^/]*$|_test\.[^/.]+$|\.(test|spec)\.[^/.]+$")
+_PROMPT_MD_RE = re.compile(
+    r"(^|/)(\.claude/)?(skills|agents|commands)/|^crew/CLAUDE_CONTEXT/|(^|/)(CLAUDE|AGENTS)\.md$")
+_BOOKKEEPING_RE = re.compile(
+    r"^crew/(CURRENT_TASKS|TODO|PAUSED|PROBLEMS|ICEBOX|TESTS)/|^crew/CLAUDE_BATCH\.md$"
+    r"|^crew/CLAUDE_CONTEXT/(HISTOR(Y|IQUE)(_ARCHIVE)?|TASK_CHANGELOG|CHANGELOG_TACHES|BATCH_LOCKS)\.md$|(^|/)INDEX\.md$")
+_LOCKFILE_RE = re.compile(r"(^|/)[^/]*(-lock\.json|\.lock|\.lockb|\.sum)$")  # generated: never counted as code
+_SIZE_RANK = {"quick": 0, "standard": 1, "deep": 2}
+_CODE_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sh", ".ps1", ".go", ".rs", ".java", ".kt", ".swift",
+             ".rb", ".php", ".c", ".h", ".cpp", ".cs", ".sql", ".css", ".scss", ".html", ".vue", ".svelte", ".json",
+             ".yml", ".yaml", ".toml", ".dart", ".lua"}
+
+
+def _git_out(*args):
+    """stdout of a git command run in ROOT, None on any failure."""
+    try:  # quotePath=false: raw non-ASCII paths; optional locks off: strictly read-only
+        r = subprocess.run(["git", "-c", "core.quotePath=false", *args], cwd=str(ROOT), capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60,
+                           env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"})
+    except Exception:
+        return None
+    return r.stdout if r.returncode == 0 else None
+
+
+def _close_base():
+    """Diff base of the task: merge-base of HEAD with main (then master, origin/main, origin/master);
+    None when git is fine but no such branch exists."""
+    for ref in ("main", "master", "origin/main", "origin/master"):
+        mb = _git_out("merge-base", "HEAD", ref)
+        if mb and mb.strip():
+            return mb.strip()
+    return None
+
+
+def _close_changes(base):
+    """{path: lines added+removed} of the work since `base` (committed + staged + unstaged + untracked);
+    without base, the uncommitted work against HEAD. None when git is unusable."""
+    ref = base or "HEAD"
+    num = _git_out("diff", "--numstat", "--no-renames", ref, "--")
+    if num is None:
+        return None
+    changes = {}
+    for line in num.splitlines():
+        a, _, rest = line.partition("\t")
+        d, _, path = rest.partition("\t")
+        changes[path.strip()] = (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+    for path in (_git_out("ls-files", "-o", "--exclude-standard") or "").splitlines():
+        n = 0
+        if _close_kind(path) in ("code", "prompt"):  # never read untracked binaries / build output
+            try:
+                n = len((ROOT / path).read_text(encoding="utf-8", errors="replace").splitlines())
+            except Exception:
+                pass
+        changes[path] = n
+    return changes
+
+
+def _close_kind(path):
+    """'bookkeeping' | 'test' | 'prompt' | 'doc' | 'code' | 'other' of a changed path."""
+    if _BOOKKEEPING_RE.search(path):
+        return "bookkeeping"
+    if _TEST_RE.search(path):
+        return "test"
+    ext = pathlib.PurePosixPath(path).suffix.lower()
+    if ext in (".md", ".mdx", ".txt", ".rst"):
+        return "prompt" if _PROMPT_MD_RE.search(path) else "doc"
+    if _LOCKFILE_RE.search(path):
+        return "other"  # generated, not hand-written code
+    return "code" if ext in _CODE_EXT else "other"
+
+
+def _is_sensitive(path, kind=None):
+    """Docs and bookkeeping are never sensitive (the spec excludes them from the size)."""
+    if (kind or _close_kind(path)) in ("doc", "bookkeeping"):
+        return False
+    return bool(_SENSITIVE_PATH_RE.search(path))
+
+
+def _fmt_list(paths, cap=5):
+    return ", ".join(paths[:cap]) + (" ..." if len(paths) > cap else "")
+
+
+def _close_size(changes):
+    """Pure size floor of {path: lines}: (size, code_lines, reasons, files without bookkeeping).
+    Each rule yields a (level, reason); the size is the highest level, so a floor never goes down."""
+    kinds = {f: _close_kind(f) for f in changes}
+    files = sorted(f for f in changes if kinds[f] != "bookkeeping")
+    code_lines = sum(changes[f] for f in files if kinds[f] in ("code", "prompt"))
+    rules = []
+    if code_lines >= CLOSE_QUICK_MAX:
+        rules.append(("standard", f"{code_lines} code/prompt lines >= {CLOSE_QUICK_MAX}"))
+    prompts = [f for f in files if kinds[f] == "prompt"]
+    if prompts:
+        rules.append(("standard", "prompt file changed: " + _fmt_list(prompts)))
+    deps = [f for f in files if _DEPENDENCY_RE.search(f)]
+    if deps:
+        rules.append(("standard", "dependency manifest: " + _fmt_list(deps)))
+    if code_lines > CLOSE_DEEP_MIN:
+        rules.append(("deep", f"{code_lines} code/prompt lines > {CLOSE_DEEP_MIN}"))
+    sens = [f for f in files if _is_sensitive(f, kinds[f])]
+    if sens:
+        rules.append(("deep", "sensitive path: " + _fmt_list(sens)))
+    size = max((lvl for lvl, _ in rules), key=_SIZE_RANK.get, default="quick")
+    return size, code_lines, [why for _, why in rules], files
+
+
+def _reviewer_agent(root, plugin_agents):
+    """subagent_type of the reviewer: the project's own `.claude/agents/reviewer.md` wins, then the
+    plugin copy, else `general-purpose` (heavy base context, last resort)."""
+    if (pathlib.Path(root) / ".claude" / "agents" / "reviewer.md").is_file():
+        return "reviewer"
+    if plugin_agents and (pathlib.Path(plugin_agents) / "reviewer.md").is_file():
+        return "crew-mates:reviewer"
+    return "general-purpose"
+
+
+def _plugin_agents_dir():
+    here = pathlib.Path(__file__).resolve()
+    return here.parent.parent / "agents" if here.parent.name == "scripts" else None
+
+
+def _find_current_task(name):
+    """crew/CURRENT_TASKS/<name> in this checkout, else in the main one (batch worktree), else None."""
+    for base in (ROOT, MAIN_ROOT):
+        p = base / "crew" / "CURRENT_TASKS" / name
+        if p.is_file():
+            return p
+    return None
+
+
+def close_pre(slug, base=None):
+    """Read-only facts for /crew-close-task steps 2-4: unticked actions, size FLOOR
+    (quick/standard/deep, the model may raise it, never lower it), zone cross-check, reviewer agent.
+    `base`: explicit diff base (a batch branch carries earlier tasks' commits; default = merge-base with main)."""
+    name = slug if slug.endswith(".md") else slug + ".md"
+    path = _find_current_task(name)
+    if path is None:
+        return {"ok": False, "error": f"no task {name} in crew/CURRENT_TASKS"}
+    text = path.read_text(encoding="utf-8", errors="replace")
+    unticked = [m.group(1).strip() for m in re.finditer(r"^\s*[-*]\s*\[ \]\s*(.+?)\s*$", text, re.MULTILINE)]
+    zone = sorted(_zone_paths(_zone_raw(text)))
+    if not zone:
+        sec = find_section_for(name, load_sections())
+        zone = sorted(sec["zone_paths"]) if sec else []
+    explicit = bool(base)
+    if explicit:  # also fails outside a git repo
+        sha = "" if base.startswith("-") else (_git_out("rev-parse", "--verify", "-q", "--end-of-options", base + "^{commit}") or "").strip()
+        if not sha:
+            return {"ok": False, "error": f"unknown --base ref: {base}"}
+        base = sha
+    else:
+        base = _close_base()
+    changes = _close_changes(base)
+    if changes is None:
+        size, code_lines, files, reasons = "standard", 0, [], ["no-git: diff unavailable, standard floor"]
+    else:
+        size, code_lines, reasons, files = _close_size(changes)
+        if base is None:
+            reasons.append("no-base: no main/master branch, diff = uncommitted work against HEAD")
+        elif not explicit and base == (_git_out("rev-parse", "HEAD") or "").strip():
+            reasons.append("base == HEAD: work committed on the base branch is not seen, rerun with --base <ref>")
+    in_zone = [f for f in files if any(_path_overlaps(f, z) for z in zone)]
+    outside = [f for f in files if f not in in_zone] if zone else []
+    return {"ok": True, "task": name, "unticked": unticked, "size": size, "code_lines": code_lines,
+            "reasons": reasons, "base": base, "zone": zone, "files_in_zone": in_zone,
+            "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir())}
+
+
+def close_cli(argv):
+    try:
+        opts, pos = _opts(argv, {"phase", "base"})
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    if len(pos) != 1 or opts.get("phase") != "pre":
+        return {"ok": False, "error": "usage: close <task-slug> --phase pre [--base <ref>]"}
+    return close_pre(pos[0], opts.get("base"))
+
+
 def _utf8_stdout():
     """JSON in UTF-8 whatever the console (cp1252 on Windows): the titles come from other devs."""
     if hasattr(sys.stdout, "reconfigure"):
@@ -2959,6 +3149,10 @@ def main():
     if cmd in ("ignore", "collab"):
         _utf8_stdout()
         print(json.dumps((ignore_cli if cmd == "ignore" else collab_cli)(sys.argv[2:]), ensure_ascii=False))
+        return
+    if cmd == "close":
+        _utf8_stdout()
+        print(json.dumps(close_cli(sys.argv[2:]), ensure_ascii=False))
         return
     if cmd in JSON_REPORTS:
         _utf8_stdout()
