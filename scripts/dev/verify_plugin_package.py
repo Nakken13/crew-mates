@@ -130,6 +130,8 @@ ENGINE_FILE_PAIRS = [
     (".claude/skills/crew-version/SKILL.md", "skills/crew-version/SKILL.md"),
     (".claude/skills/crew-status/SKILL.md", "skills/crew-status/SKILL.md"),
     (".claude/skills/crew-update/SKILL.md", "skills/crew-update/SKILL.md"),
+    # Launcher the skills' `!` injections call (resolves the engine in both layouts).
+    (".claude/skills/crew-run.py", "skills/crew-run.py"),
     # ux-intuitive: preloaded by the designer persona (`skills:` frontmatter);
     # its references/ are read on demand, so each file needs its own pair.
     (".claude/skills/ux-intuitive/SKILL.md", "skills/ux-intuitive/SKILL.md"),

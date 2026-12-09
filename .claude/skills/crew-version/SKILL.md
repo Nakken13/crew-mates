@@ -1,14 +1,21 @@
 ---
 name: crew-version
 description: Shows the installed crew-mates version (vX.X.X). Also triggers on — "/crew-version", "quelle version de crew", "which crew version".
+allowed-tools:
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
 ---
 
-Read-only. Run:
+Read-only. Version read when this skill loaded:
+
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" version || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" version || echo "CREW_ERROR: no python interpreter found"`
+
+Your whole answer is the line above, as plain text (e.g. `v0.3.1`, or
+`unknown version` for a manual clone without plugin). Do not call any tool, not
+even `echo`: the version is already read. Only if it starts with `CREW_ERROR:`,
+quote it, then run by hand:
 
 ```bash
 ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"; PJ="${CLAUDE_PLUGIN_ROOT:-$ROOT}/.claude-plugin/plugin.json"
 python -c "import json,sys; print('v'+json.load(open(sys.argv[1],encoding='utf-8'))['version'])" "$PJ"
 ```
-
-Answer with the output alone (e.g. `v0.3.1`), nothing else. If the file is not
-found (manual clone without plugin): answer `unknown version`.

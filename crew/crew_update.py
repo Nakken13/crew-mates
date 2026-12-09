@@ -66,9 +66,13 @@ ENGINE_FILES_LEGACY = [
     ".claude/skills/ux-intuitive/references/platform-specs.md",
     ".claude/skills/ux-intuitive/references/expert-patterns.md",
     ".claude/skills/ux-intuitive/references/emotional-design.md",
+    # Launcher the skills' `!` injections call (crew-start, crew-new-task, crew-status).
+    ".claude/skills/crew-run.py",
 ]
-# Skill folders the scaffold copied into pre-plugin projects (derived, never listed twice).
-LEGACY_SKILL_NAMES = sorted({rel.split("/")[2] for rel in ENGINE_FILES_LEGACY if rel.startswith(".claude/skills/")})
+# Skill folders the scaffold copied into pre-plugin projects (derived, never listed twice;
+# a loose file such as crew-run.py is not a skill folder).
+LEGACY_SKILL_NAMES = sorted({rel.split("/")[2] for rel in ENGINE_FILES_LEGACY
+                             if rel.startswith(".claude/skills/") and rel.count("/") >= 3})
 
 # Migrate mode (local copies + plugin): the local hook scripts stay synced — they are not
 # loaded as skills/agents, and a plugin + local *hook* pair is handled by detect_double_hook().

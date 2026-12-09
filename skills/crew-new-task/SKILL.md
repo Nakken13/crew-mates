@@ -1,6 +1,9 @@
 ---
 name: crew-new-task
 description: Creates a crew task (TODO or CURRENT_TASKS) with its file and batch entry — written inline for a single task with a clear zone, through the manager persona for a multi-task breakdown or an ambiguous zone. Also triggers on — "/crew-new-task", "crée une tâche", "ajoute au backlog", "découpe ça en tâches", "create a task", "add to the backlog", "break this into tasks".
+allowed-tools:
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
 ---
 
 Standardizes task creation. The rules it needs are inlined below, so there is
@@ -44,7 +47,15 @@ would create a phantom `crew/` there.
 
 ## Steps
 
-1. One Bash call for the state (duplicates, active zones, team mode):
+1. **State** (duplicates, active zones, team mode) — already read when this
+   skill loaded: task slugs per folder, the `remote_claims` flag, then the
+   `count` JSON:
+
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || echo "CREW_ERROR: no python interpreter found"`
+
+   **No Bash call for it.** Only if it starts with `CREW_ERROR:` (quote it to
+   the user), run the equivalent by hand — it also defines the `$HOOK` used in
+   step 2:
 
    ```bash
    ROOT="$(git rev-parse --show-toplevel)"
@@ -55,7 +66,9 @@ would create a phantom `crew/` there.
 
    Existing task with the same intent → stop, no duplicate. Ambiguous product
    or scope call → `ceo` first.
-2. **Remote claims** (only if the grep found `remote_claims : true`):
+2. **Remote claims** (only if step 1 shows `remote_claims: true`; define
+   `ROOT` and `HOOK` with the first two lines of the step 1 snippet in the same
+   Bash call):
    `python "$HOOK" claims check-dup --title "<title>" --zone "<zones>"` before
    writing — non-empty `duplicates` → show them (title, holder, reason) and ask;
    after writing, `python "$HOOK" claims publish <slug>.md --title "<title>" --zone "<batch zones>" --body-file crew/<TODO|CURRENT_TASKS>/<slug>.md`.

@@ -1003,3 +1003,16 @@ def test_remove_flags_are_refused_outside_a_plain_migrate_run(tmp_path, monkeypa
     with pytest.raises(SystemExit):
         _run_main(monkeypatch, "--project", str(proj), "--source", str(src), "--remove-local-copies", *extra)
     assert (proj / ".claude/skills/crew-init/SKILL.md").exists()
+
+
+# --- skill `!` injection launcher --------------------------------------------
+
+def test_legacy_projects_receive_the_injection_launcher():
+    """crew-start/crew-new-task/crew-status inject through .claude/skills/crew-run.py:
+    a legacy project syncing those skills must get the launcher too."""
+    assert ".claude/skills/crew-run.py" in u.ENGINE_FILES_LEGACY
+
+
+def test_launcher_is_not_a_legacy_skill_name():
+    assert "crew-run.py" not in u.LEGACY_SKILL_NAMES
+    assert "crew-start" in u.LEGACY_SKILL_NAMES

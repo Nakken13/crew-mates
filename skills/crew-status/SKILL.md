@@ -1,14 +1,23 @@
 ---
 name: crew-status
 description: Read-only report of the crew state — active batches and zones, tasks in progress, unticked AI tests, unclassified TODO. Also triggers on — "/crew-status", "où en est le projet", "état des batchs", "project status", "batch status".
+allowed-tools:
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
 ---
 
 Read-only — modifies no file. The computation is done by a deterministic script;
 this skill presents its result. Complements the `Stop` hook (discreet stderr
 output) with an on-demand view.
 
-1. Run (plugin: the plugin's `scripts/crew_hook.py`; manual clone:
-   `crew/crew_hook.py`):
+## Engine output (`crew_hook.py status`, run when this skill loaded)
+
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || echo "CREW_ERROR: no python interpreter found"`
+
+1. The block above is already the script's JSON — **no Bash call needed**.
+   Only if it starts with `CREW_ERROR:` (or shows a raw command instead of
+   JSON), quote that error line to the user, then run it by hand (plugin: the
+   plugin's `scripts/crew_hook.py`; manual clone: `crew/crew_hook.py`):
 
    ```bash
 ROOT="$(git rev-parse --show-toplevel)"; HOOK="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLUGIN_ROOT/scripts}"; HOOK="${HOOK:-$ROOT/crew}/crew_hook.py"
