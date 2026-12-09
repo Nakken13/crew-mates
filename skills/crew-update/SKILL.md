@@ -67,9 +67,12 @@ never replaces a file without explicit confirmation.
 
 ## Plan (dry-run, never write at this stage)
 
-4. Call `plan(project_root, source_root, whitelist)` (direct import of the
-   `crew_update` module, or `python crew_update.py --project <dir> --source <dir>
-   [--legacy]` from the CLI). Show the result grouped by status:
+4. Run `python crew_update.py --project <dir> --source <dir> [--legacy] --report`
+   (read-only): it prints the markdown report already grouped by status, with a
+   truncated local -> source diff for every `apply`/`conflict` file. Show it as
+   is — do not rebuild the grouping or the diffs by hand (the model's only jobs
+   here are the confirmations below). Without `--report` the CLI prints the bare
+   status list. Meaning of each status:
    - `up_to_date` — nothing to do, do not list in detail (just a count).
    - `new` — file added on the source side, missing locally → will be created.
    - `apply` — file unchanged since the last known write, source has evolved →

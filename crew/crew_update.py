@@ -15,6 +15,7 @@ CLI usage (dry-run by default, writes nothing without --apply):
     python crew_update.py --project <dir> --source <dir> [--apply]
 """
 import argparse
+import difflib
 import hashlib
 import json
 import os
@@ -181,6 +182,50 @@ def plan(project_root, source_root, whitelist):
             "source_hash": source_hash,
         })
     return decisions
+
+
+def render_report(project_root, source_root, decisions, max_diff_lines=60):
+    """Read-only markdown report of a plan(): one section per status, with a
+    local -> source unified diff for apply/conflict (truncated). Writes nothing."""
+    project_root = pathlib.Path(project_root)
+    source_root = pathlib.Path(source_root)
+    groups = {}
+    for d in decisions:
+        groups.setdefault(d["status"], []).append(d)
+
+    def _lines(path):
+        try:
+            return path.read_text(encoding="utf-8").splitlines(keepends=True)
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    out = ["# crew-update report", ""]
+    uptodate = len(groups.get("up_to_date", []))
+    out.append(f"{uptodate} up to date.")
+    for status, title in (("new", "New"), ("apply", "Apply"), ("conflict", "Conflict"), ("removed", "Removed")):
+        items = groups.get(status, [])
+        if not items:
+            continue
+        out += ["", f"## {title} ({len(items)})"]
+        for d in items:
+            out.append(f"- `{d['path']}`")
+            if status not in ("apply", "conflict"):
+                continue
+            old = _lines(project_root / d.get("dest", d["path"]))
+            new = _lines(source_root / d["path"])
+            if old is None or new is None:
+                out.append("  (binary or unreadable: no diff)")
+                continue
+            diff = list(difflib.unified_diff(old, new, "local", "source", n=1))
+            if not diff:
+                out.append("  (line-ending difference only: no textual diff)")
+                continue
+            out.append("```diff")
+            out += [x.rstrip("\n") for x in diff[:max_diff_lines]]
+            if len(diff) > max_diff_lines:
+                out.append(f"... truncated ({len(diff) - max_diff_lines} more diff lines)")
+            out.append("```")
+    return "\n".join(out) + "\n"
 
 
 def apply(project_root, source_root, decisions):
@@ -685,6 +730,8 @@ def _main():
     parser.add_argument("--source", default=None, help="root of the scaffold source (not needed with --seed)")
     parser.add_argument("--legacy", action="store_true",
                          help="force inclusion of the legacy engine files (otherwise auto-detected via detect_mode())")
+    parser.add_argument("--report", action="store_true",
+                        help="print a markdown report (grouped statuses + diffs); writes nothing")
     parser.add_argument("--apply", action="store_true",
                          help="actually write the 'apply'/'new' files (otherwise dry-run)")
     parser.add_argument("--source-version", default=None,
@@ -706,6 +753,10 @@ def _main():
     parser.add_argument("--remove-copy", action="append", default=[], metavar="PATH",
                          help="migrate mode only: also delete this customized copy (repeatable)")
     args = parser.parse_args()
+    if args.report and (args.apply or args.seed or args.remove_double_hook
+                        or args.remove_local_copies or args.remove_copy):
+        parser.error("--report is read-only: it cannot be combined with "
+                     "--apply, --seed, --remove-double-hook, --remove-local-copies or --remove-copy")
 
     removing = args.remove_local_copies or bool(args.remove_copy)
     if removing and (args.migrate_names or args.seed):
@@ -752,6 +803,11 @@ def _main():
         parser.error("--source is required outside --seed mode")
 
     decisions = plan(args.project, args.source, whitelist)
+    if args.report:
+        print(render_report(args.project, args.source, decisions))
+        if migration is not None:
+            _handle_local_copies(args, migration)
+        return
     for d in decisions:
         if d["status"] == "absent":
             continue

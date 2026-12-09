@@ -1033,3 +1033,66 @@ def test_migration_ignores_a_launcher_the_plugin_does_not_ship(tmp_path):
     src = _tree(tmp_path / "plugin", {"skills/crew-start/SKILL.md": "start v2\n"})
     proj = _tree(tmp_path / "copies", {".claude/skills/crew-run.py": "mine\n"})
     assert _status(proj, src) == {}
+
+
+# --- render_report(): markdown report with diffs (--report) ----------------
+
+def test_render_report_groups_statuses_and_diffs_conflicts(project_root, source_root):
+    u.seed(project_root, WHITELIST, "1.0.0")
+    (project_root / "CLAUDE.md").write_text("claude v1 + notes perso\n", encoding="utf-8")
+    (project_root / "check_placeholders.py").write_text("print('v2')\n", encoding="utf-8")  # up_to_date
+    (source_root / "crew" / "new_file.py").write_text("n\n", encoding="utf-8")
+    decisions = u.plan(project_root, source_root, WHITELIST + ["crew/new_file.py"])
+
+    md = u.render_report(project_root, source_root, decisions)
+
+    assert "## Conflict (1)" in md and "## Apply (2)" in md and "## New (1)" in md
+    assert "1 up to date" in md
+    assert "-claude v1 + notes perso" in md and "+claude v2" in md   # local -> source diff
+    assert "crew/new_file.py" in md
+    assert "```diff" in md
+
+
+def test_render_report_truncates_long_diffs(project_root, source_root):
+    (source_root / "CLAUDE.md").write_text("".join(f"line {i}\n" for i in range(500)), encoding="utf-8")
+    decisions = u.plan(project_root, source_root, ["CLAUDE.md"])
+    md = u.render_report(project_root, source_root, decisions, max_diff_lines=20)
+    assert "truncated" in md
+    assert md.count("\n") < 60
+
+
+def test_render_report_writes_nothing(project_root, source_root):
+    before = (project_root / "CLAUDE.md").read_text(encoding="utf-8")
+    decisions = u.plan(project_root, source_root, WHITELIST)
+    u.render_report(project_root, source_root, decisions)
+    assert (project_root / "CLAUDE.md").read_text(encoding="utf-8") == before
+    assert not (project_root / "crew" / "CLAUDE_CONTEXT" / "SCAFFOLD_VERSION.json").exists()
+
+
+@pytest.mark.parametrize("flag", [["--apply"], ["--seed", "--source-version", "1"], ["--remove-double-hook"],
+                                  ["--remove-local-copies"], ["--remove-copy", "x"]])
+def test_report_flag_rejects_every_writing_flag(project_root, source_root, flag, capsys, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["crew_update.py", "--project", str(project_root),
+                                      "--source", str(source_root), "--report", *flag])
+    with pytest.raises(SystemExit) as e:
+        u._main()
+    assert e.value.code == 2
+    assert not (project_root / "crew" / "CLAUDE_CONTEXT" / "SCAFFOLD_VERSION.json").exists()
+
+
+def test_report_cli_prints_markdown_and_writes_nothing(project_root, source_root, capsys, monkeypatch):
+    before = (project_root / "CLAUDE.md").read_text(encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["crew_update.py", "--project", str(project_root),
+                                      "--source", str(source_root), "--report", "--legacy"])
+    u._main()
+    out = capsys.readouterr().out
+    assert "# crew-update report" in out and "## Conflict" in out
+    assert (project_root / "CLAUDE.md").read_text(encoding="utf-8") == before
+
+
+def test_render_report_notes_line_ending_only_difference(project_root, source_root):
+    (source_root / "CLAUDE.md").write_bytes(b"claude v2\n")
+    (project_root / "CLAUDE.md").write_bytes(b"claude v2\r\n")
+    decisions = u.plan(project_root, source_root, ["CLAUDE.md"])
+    md = u.render_report(project_root, source_root, decisions)
+    assert "line-ending difference only" in md
