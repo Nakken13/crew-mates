@@ -6,6 +6,23 @@ in over the life of the project with invariants written nowhere else:
 product decisions that cannot be deduced from the code, pitfalls already
 hit, anti-patterns not to reintroduce.
 
+## Auto-commit when a crew task is closed
+
+Closing a crew task (file gone from `crew/CURRENT_TASKS/` + new entry in
+`crew/CLAUDE_CONTEXT/HISTORY.md` in the same turn) triggers a **local-only**
+git commit, scoped to `crew/` (see `auto_commit_closure` in
+`crew/crew_hook.py`, Stop event). The `git push` is **never** automatic — it
+always stays an explicit human decision. Source incident: a change outside
+`crew/` had been committed and pushed without review during a session that
+never formally closed its task; this auto-commit gives a systematic git trace
+of every closure without pushing anything on the user's behalf.
+
+## Pitfall: synchronized copies (plugin source repo)
+- Editing the root `CLAUDE.md` → copy it identically to `template/CLAUDE.md` **and** `~/.claude/templates/project-scaffold/`; check with `python scripts/dev/verify_plugin_package.py`.
+- Duplicated engine: the source is `crew/{crew_hook,spec_to_task_hook,crew_update}.py` and `.claude/{skills,agents}`; `scripts/*.py` and `{skills,agents}/` are generated mirrors, never hand-edited. Edit the source, then run `python scripts/dev/sync_engine.py` (`--check` and `verify_plugin_package.py` catch drift). The hooks are byte-identical: the `crew/` copy is also what `/crew-update` ships to legacy projects, so it keeps the `ROOT` anchoring (nearest `crew/CLAUDE_CONTEXT` or `.git` above `CLAUDE_PROJECT_DIR`); `crew/test_*.py` import the `crew/` copies.
+- Tests: `python -m pytest crew/` and `claude plugin test .` (`npx vitest` alone fails: `claude-code/testing` not found).
+- `crew/` tracking data (TODO, CURRENT_TASKS, PAUSED, PROBLEMS, ICEBOX, TESTS, CLAUDE_BATCH.md, HISTORY.md) is gitignored: never in a worktree, work in the main checkout.
+
 ## Team mode — `/crew-collab` (solo by default)
 
 A solo project needs no remote ref, no claims and no 👤 in the status bar. `/crew-collab on`
