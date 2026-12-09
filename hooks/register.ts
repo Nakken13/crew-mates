@@ -165,6 +165,26 @@ function composeMiddlewareChain(
   return dispatch(0, initialEvent);
 }
 
+/** Last error thrown by a band mod (kept for diagnosis; the band itself keeps rendering). */
+export const bandFaultState: { last: string | null } = { last: null };
+
+/**
+ * A band mod that throws must not take the whole AbovePrompt band with it (the render has no other
+ * visible failure: the engine just draws nothing). On error, keep what the mods beneath settled to.
+ */
+function guardBandHandler(handler: HookHandler<any, any>): HookHandler<any, any> {
+  return async (api, ev, next) => {
+    let settled: Promise<unknown> | null = null;
+    const tracked = (nextEv: any) => (settled = Promise.resolve(next(nextEv)));
+    try {
+      return await handler(api, ev, tracked);
+    } catch (err) {
+      bandFaultState.last = (err as Error)?.message ?? String(err);
+      return settled ?? next(ev);
+    }
+  };
+}
+
 function parseToggleIntent(modeArg: string | undefined, currentValue: boolean): boolean {
   if (modeArg === 'on' || modeArg === 'open' || modeArg === 'show') return true;
   if (modeArg === 'off' || modeArg === 'close' || modeArg === 'hide') return false;
@@ -428,7 +448,7 @@ export function register(on: ModRegistrar): void {
       plugin: { root: () => ($ as any).plugin.root as string },
     };
     // Single line: crew on the left, weather on the right (segments contributed by each mod)
-    const orderedBands = [...buckets.abovePrompt].reverse();
+    const orderedBands = [...buckets.abovePrompt].reverse().map(guardBandHandler);
     return composeMiddlewareChain(orderedBands, api, e, next)
       .then((tree) => (isBandAccumulator(tree) ? renderBandAccumulator(tree, $.ui.resolve(e), (e as { viewport?: { columns?: number } }).viewport?.columns) : tree))
       .catch(() => next(e));

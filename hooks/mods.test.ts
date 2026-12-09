@@ -728,6 +728,29 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     await h.emit('session.end', { sessionId: 'sess-narrow-1' });
   });
 
+  test('AbovePrompt band: one band mod throwing never removes the whole band', async () => {
+    const h = createHarness();
+    crewRuntimeState.projectRoot = '/repo';
+    await h.emit('session.start', { sessionId: 'sess-fault-1', cwd: '/repo' });
+    // Malformed alert (no owner): formatCollisionAlertsCompact throws on `.slice` of undefined.
+    fileLockMonitorState.alerts.push({
+      filePath: 'a.ts',
+      toolName: 'Edit',
+      ownerSessionId: undefined as unknown as string,
+      ownerBatch: null,
+      source: 'active-file',
+      detectedAtMs: Date.now(),
+      message: 'x',
+    });
+    try {
+      const text = collectTexts(await h.emit('ui.render', {}, 'component=AbovePrompt'));
+      expect(text).toContain('🟢');
+    } finally {
+      fileLockMonitorState.alerts.length = 0;
+    }
+    await h.emit('session.end', { sessionId: 'sess-fault-1' });
+  });
+
   test('perf: zone overlap on a big CLAUDE_BATCH.md (29 batches x 25 zones) never freezes the event loop', () => {
     const zoneOf = (b: number) =>
       Array.from({ length: 25 }, (_, i) =>
