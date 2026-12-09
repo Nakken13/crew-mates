@@ -66,6 +66,7 @@ import {
 } from './mods/usage-band.ts';
 
 import { registerCrewCountBand } from './mods/crew-count-band.ts';
+import { CREW_VERSION_COMMAND, registerCrewVersionCommand } from './mods/crew-version.ts';
 
 interface ModBusBuckets {
   sessionStart: Array<HookHandler<any, any>>;
@@ -233,6 +234,7 @@ export function register(on: ModRegistrar): void {
   registerPromptCacheControl(registrar);
   registerUsageBand(registrar);
   registerCrewCountBand(registrar);
+  registerCrewVersionCommand(on);
 
   on('session.start', async ($, e, next) => {
     await refreshEnvCache($, (e as { cwd?: string }).cwd);
@@ -273,6 +275,12 @@ export function register(on: ModRegistrar): void {
       .register({
         name: 'crew-agents',
         description: 'Show the live execution tree of crew-mates subagents (0-token)',
+      })
+      .catch(() => undefined);
+    await $.command
+      .register({
+        name: CREW_VERSION_COMMAND,
+        description: 'Shows the installed crew-mates version (0-token)',
       })
       .catch(() => undefined);
 

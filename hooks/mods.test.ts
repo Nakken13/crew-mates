@@ -1146,3 +1146,32 @@ ${header}
     });
   }
 });
+
+describe('/crew-version mod command (0-token, same text as the crew-version skill)', () => {
+  const run = async (files: Record<string, string>) => {
+    const h = createHarness(files);
+    (h.api as unknown as { plugin: { root: string } }).plugin = { root: 'plug' };
+    return h.emit('command.run', { command: 'crew-version', args: '' }, 'command=crew-version');
+  };
+
+  test('version found: v<version>', async () => {
+    const res = await run({ 'plug/.claude-plugin/plugin.json': '{"name":"crew-mates","version":"1.7.1"}' });
+    expect(res).toEqual({ text: 'v1.7.1' });
+  });
+
+  test('plugin.json missing: unknown version', async () => {
+    expect(await run({})).toEqual({ text: 'unknown version' });
+  });
+
+  test('malformed JSON or no version field: unknown version, never a throw', async () => {
+    expect(await run({ 'plug/.claude-plugin/plugin.json': '{not json' })).toEqual({ text: 'unknown version' });
+    expect(await run({ 'plug/.claude-plugin/plugin.json': '{"name":"x"}' })).toEqual({ text: 'unknown version' });
+  });
+
+  test('registered as a slash command at session start', async () => {
+    const h = createHarness();
+    await h.emit('session.start', { sessionId: 'sess-ver-1' });
+    expect(h.registeredCommands).toContain('crew-version');
+    await h.emit('session.end', { sessionId: 'sess-ver-1' });
+  });
+});
