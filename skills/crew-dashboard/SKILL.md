@@ -12,25 +12,15 @@ project: the server reads/writes `./crew/`.
 
 ## Steps
 
-1. **Bootstrap the venv** (once, reused afterwards):
-   ```bash
-   PY=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || echo python)
-   VENV="${CLAUDE_PLUGIN_ROOT}/.dashboard-venv"
-   if [ ! -d "$VENV" ]; then
-     "$PY" -m venv "$VENV"
-   fi
-   if [ -x "$VENV/bin/python" ]; then VPY="$VENV/bin/python"; else VPY="$VENV/Scripts/python.exe"; fi
-   "$VPY" -m pip install -q -r "${CLAUDE_PLUGIN_ROOT}/scripts/dashboard/requirements.txt"
-   ```
-2. **Launch the server in the background** (it blocks otherwise — never run it in
-   the foreground):
-   ```bash
-   "$VPY" "${CLAUDE_PLUGIN_ROOT}/scripts/dashboard/server.py"
-   ```
-   The actual port (8943 by default, OS-assigned fallback if taken) is printed on
-   the first line of output — read it before answering the user, never assume the
-   URL.
-3. Give the URL to the user (`http://127.0.0.1:<port>`).
+One call (creates the venv if missing, installs requirements, spawns the server
+detached, prints the URL — non-zero exit with a message on failure):
+
+```bash
+"$(command -v python3 || command -v python)" "${CLAUDE_PLUGIN_ROOT}/scripts/dashboard/launch.py"
+```
+
+Give the printed URL (`http://127.0.0.1:<port>`) to the user; never assume the
+port (8943 by default, OS-assigned fallback if taken).
 
 ## Alternative standalone launch
 
