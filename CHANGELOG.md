@@ -8,6 +8,9 @@ version numbers match the `version` field in
 
 ## [Unreleased]
 
+- **`crew_update.py --report` (1.8.1)** — read-only markdown report (statuses grouped, truncated local→source diffs, line-ending-only note); rejected with any writing flag. `/crew-update` step 4 runs it instead of rebuilding the diffs by hand.
+- **Subagent model routing table (1.8.1)** — `LIFECYCLE.md` § Subagent model routing (phase → model): `Explore` on haiku, judgment phases stay sonnet / session model; `classify` on haiku rejected after a pilot (incomplete zones).
+- **Mirror drift fixed (1.8.1)** — `.claude/skills/crew-dashboard` follows `skills/`; `crew/` LIFECYCLE wording aligned with the template.
 - **0-token mod commands `/crew-version`, `/crew-count`, `/crew-status` (1.8.0)** — answered by the mods with no model turn: the version from `plugin.json`, and the pre-rendered `report` of the plugin's own `crew_hook.py count|status`. The mod and the same-named skill coexist (tested live: typeahead lists both `/crew-x` and `/crew-mates:crew-x`, natural language still triggers the skill). Needs the session project root, taken from the mods' session cache.
 - **`disable-model-invocation: true` on `crew-dashboard`, `crew-update`, `crew-init` (1.8.0)** — typed-only skills no longer sit in the model's invocable list. `crew-version`, `crew-count` and `crew-status` stay invocable. Effect on the model's list not yet confirmed in a clean project.
 - **Engine (1.8.0)** — `crew_hook.py` `start <task>`, `close --phase pre/post` and Stop-hook strike/release of closed tasks; `crew-run.py` inlines the skill reports; a throwing band mod no longer removes the whole band.
