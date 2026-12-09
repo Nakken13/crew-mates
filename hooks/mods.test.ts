@@ -1197,6 +1197,22 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
     expect(calls[0].slice(1)).toEqual(['plug/scripts/crew_hook.py', 'count']);
   });
 
+  test('runs with cwd = plugin root, the project through env, a timeout; no project root: unavailable, no spawn', async () => {
+    const inits: any[] = [];
+    const proc = { run: async (_a: string[], init: any) => (inits.push(init), { exitCode: 0, stdout: '{"report":"r"}', stderr: '' }) };
+    const h = createHarness();
+    const api = h.api as unknown as Record<string, any>;
+    api.plugin = { root: 'plug' };
+    api.process = proc;
+    api.env = { get: async (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? '/repo' : undefined) };
+    await h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count');
+    expect(inits[0]).toMatchObject({ cwd: 'plug', env: { CLAUDE_PROJECT_DIR: '/repo' }, timeoutMs: 10_000 });
+    api.env = { get: async () => undefined };
+    const res = (await h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count')) as { text: string };
+    expect(res.text).toContain('no project root');
+    expect(inits.length).toBe(1);
+  });
+
   test('falls back to the next interpreter, then reports unavailable, never throws', async () => {
     let n = 0;
     const ok = await run({

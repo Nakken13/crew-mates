@@ -22,6 +22,7 @@ export async function runCrewReport(
 ): Promise<string> {
   const unavailable = `crew-${sub} unavailable`;
   if (!run || !pluginRoot) return `${unavailable} (no plugin runtime)`;
+  if (!project) return `${unavailable} (no project root)`;
   let last = 'no python';
   for (const py of ['python3', 'python', 'py']) {
     try {
@@ -31,13 +32,14 @@ export async function runCrewReport(
         timeoutMs: 10_000,
       });
       if (r?.exitCode !== 0) {
-        last = `${py} exit ${r?.exitCode}`;
+        last = `${py} exit ${r?.exitCode} ${String(r?.stderr ?? '')}`;
         continue;
       }
+      // The interpreter ran: the same script would answer the same with another one, so bad output is final.
       const report = (JSON.parse(String(r.stdout)) as { report?: unknown })?.report;
-      if (typeof report === 'string' && report) return report;
-      last = `${py} no report`;
+      return typeof report === 'string' && report ? report : `${unavailable} (no report)`;
     } catch (err) {
+      if (err instanceof SyntaxError) return `${unavailable} (bad json)`;
       last = `${py}: ${(err as Error)?.message ?? err}`;
     }
   }
@@ -48,7 +50,7 @@ export function registerCrewCountCommand(on: ModRegistrar): void {
   for (const [command, sub] of [[CREW_COUNT_COMMAND, 'count'], [CREW_STATUS_COMMAND, 'status']] as const) {
     on('command.run', { command }, async ($) => {
       const root = ($ as any).plugin.root; // a string; spelled plainly (the validator refuses optional access on `$`)
-      const project = String((await $.env.get('CLAUDE_PROJECT_DIR')) || '.');
+      const project = String((await $.env.get('CLAUDE_PROJECT_DIR')) || '');
       const run: Runner = (argv, init) => ($ as any).process.run(argv, init);
       return { text: await runCrewReport(sub, run, typeof root === 'string' ? root : undefined, project) };
     });
