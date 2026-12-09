@@ -2241,6 +2241,18 @@ def _orphan_worktrees(locks):
     return [w for w in paths if "-batch-" in pathlib.Path(w).name and norm(w) not in known]
 
 
+def new_task_state():
+    """Read-only state for `/crew-new-task` step 1 (injected at skill load): task slugs
+    per active folder (duplicate check), the team-mode flag and the `count` report
+    (active zones). A failing `count` keeps the lists and reports its error."""
+    tasks = {name: _task_names(DIRS[name]) for name in ("TODO", "CURRENT_TASKS", "PAUSED")}
+    try:
+        count = count_batches()
+    except Exception as exc:  # the lists stay useful without the zones
+        count = {"error": f"{type(exc).__name__}: {exc}"}
+    return {"tasks": tasks, "remote_claims": claims_enabled(), "count": count}
+
+
 def crew_status():
     """Read-only report for `/crew-status`."""
     sections = [s for s in load_sections() if not _is_placeholder_section(s)]
@@ -2934,6 +2946,10 @@ def _utf8_stdout():
         sys.stdout.reconfigure(encoding="utf-8")
 
 
+# Read-only reports printed as JSON by `crew_hook.py <cmd>` (skills inject them at load).
+JSON_REPORTS = {"count": count_batches, "status": crew_status, "new-task-state": new_task_state}
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else None
     if cmd == "claims":
@@ -2944,9 +2960,9 @@ def main():
         _utf8_stdout()
         print(json.dumps((ignore_cli if cmd == "ignore" else collab_cli)(sys.argv[2:]), ensure_ascii=False))
         return
-    if cmd in ("count", "status"):
+    if cmd in JSON_REPORTS:
         _utf8_stdout()
-        print(json.dumps(count_batches() if cmd == "count" else crew_status(), ensure_ascii=False))
+        print(json.dumps(JSON_REPORTS[cmd](), ensure_ascii=False))
         return
     if cmd == "lint":
         _utf8_stdout()

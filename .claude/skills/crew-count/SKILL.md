@@ -2,8 +2,8 @@
 name: crew-count
 description: Read-only report — how many CLAUDE_BATCH.md batches can be launched in parallel (active, launchable, excluded for overlap). Also triggers on — "/crew-count", "combien de Claude en parallèle", "how many Claudes in parallel".
 allowed-tools:
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count)
 ---
 
 Read-only — modifies no file. The computation is done by a deterministic script;
@@ -11,7 +11,7 @@ this skill only presents its result.
 
 ## Engine output (`crew_hook.py count`, run when this skill loaded)
 
-!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count || echo "CREW_ERROR: no python interpreter found"`
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" count || echo "CREW_ERROR: crew-run.py could not run (launcher missing or no python3/python)"`
 
 1. The block above is already the script's JSON — **no Bash call needed**.
    Only if it starts with `CREW_ERROR:` (or shows a raw command instead of

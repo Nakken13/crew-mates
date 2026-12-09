@@ -2862,3 +2862,35 @@ def test_project_root_ignores_a_phantom_crew_in_a_subfolder(tmp_path):
     (tmp_path / "backend" / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     assert h._project_root(tmp_path / "backend") == tmp_path
     assert h._project_root(tmp_path / "backend" / "src") == tmp_path
+
+
+# --- new-task-state: the state /crew-new-task step 1 injects at skill load ----
+
+def test_new_task_state_lists_slugs_team_flag_and_count(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "TODO", "a.md")
+    for skip in ("INDEX.md", "README.md", "_template.md"):  # same filter as count/next-task
+        (dirs["TODO"] / skip).write_text("x\n", encoding="utf-8")
+    _put(dirs, "CURRENT_TASKS", "b.md")
+    r = h.new_task_state()
+    assert r["tasks"] == {"TODO": ["a.md"], "CURRENT_TASKS": ["b.md"], "PAUSED": []}
+    assert r["remote_claims"] is False
+    assert "launchable_count" in r["count"]
+
+
+def test_new_task_state_reports_team_mode(repo):
+    root, dirs, ctx = repo
+    (ctx / h.CLAIMS_CONFIG).write_text("remote_claims : true\n", encoding="utf-8")
+    assert h.new_task_state()["remote_claims"] is True
+
+
+def test_new_task_state_keeps_the_lists_when_count_fails(repo, monkeypatch):
+    root, dirs, ctx = repo
+    _put(dirs, "TODO", "a.md")
+
+    def boom():
+        raise RuntimeError("bad batch file")
+    monkeypatch.setattr(h, "count_batches", boom)
+    r = h.new_task_state()
+    assert r["tasks"]["TODO"] == ["a.md"]
+    assert r["count"] == {"error": "RuntimeError: bad batch file"}

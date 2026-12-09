@@ -66,7 +66,8 @@ ENGINE_FILES_LEGACY = [
     ".claude/skills/ux-intuitive/references/platform-specs.md",
     ".claude/skills/ux-intuitive/references/expert-patterns.md",
     ".claude/skills/ux-intuitive/references/emotional-design.md",
-    # Launcher the skills' `!` injections call (crew-start, crew-new-task, crew-status).
+    # Launcher the skills' `!` injections call (crew-start, crew-new-task, crew-status here;
+    # crew-count and crew-version too, but legacy projects never got those two).
     ".claude/skills/crew-run.py",
 ]
 # Skill folders the scaffold copied into pre-plugin projects (derived, never listed twice;
@@ -367,6 +368,11 @@ def local_copy_units(project_root, source_root):
         pairs = [(unit + inner, f"skills/{skill_dir.name}/{inner}" if (served / inner).is_file() else None)
                  for inner in inners]
         units.append({"path": unit, "files": pairs})
+    # Loose launcher of the skills' `!` injections: a file, not a skill folder.
+    launcher = project_root / SKILLS_PREFIX / "crew-run.py"
+    if launcher.is_file() and (source_root / "skills" / "crew-run.py").is_file() and _contained(project_root, launcher):
+        rel = SKILLS_PREFIX + "crew-run.py"
+        units.append({"path": rel, "files": [(rel, "skills/crew-run.py")]})
     for agent in sorted((project_root / AGENTS_PREFIX).glob("*.md")):
         if (source_root / "agents" / agent.name).is_file() and _contained(project_root, agent):
             rel = AGENTS_PREFIX + agent.name

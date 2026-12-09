@@ -1008,11 +1008,28 @@ def test_remove_flags_are_refused_outside_a_plain_migrate_run(tmp_path, monkeypa
 # --- skill `!` injection launcher --------------------------------------------
 
 def test_legacy_projects_receive_the_injection_launcher():
-    """crew-start/crew-new-task/crew-status inject through .claude/skills/crew-run.py:
-    a legacy project syncing those skills must get the launcher too."""
+    """The legacy skills that inject (crew-start, crew-new-task, crew-status) call
+    .claude/skills/crew-run.py: a legacy project syncing them must get the launcher too."""
     assert ".claude/skills/crew-run.py" in u.ENGINE_FILES_LEGACY
 
 
 def test_launcher_is_not_a_legacy_skill_name():
     assert "crew-run.py" not in u.LEGACY_SKILL_NAMES
     assert "crew-start" in u.LEGACY_SKILL_NAMES
+
+
+def test_migration_offers_the_loose_launcher_for_removal(tmp_path):
+    """.claude/skills/crew-run.py is a file, not a skill folder: once the plugin serves it,
+    the local copy is listed like the skills (removed if unchanged), never left behind."""
+    src = _tree(tmp_path / "plugin", {"skills/crew-start/SKILL.md": "start v2\n",
+                                       "skills/crew-run.py": "launcher v2\n"})
+    proj = _tree(tmp_path / "copies", {".claude/skills/crew-start/SKILL.md": "start v2\n",
+                                        ".claude/skills/crew-run.py": "launcher v2\n"})
+    assert _status(proj, src) == {".claude/skills/crew-start/": "remove",
+                                  ".claude/skills/crew-run.py": "remove"}
+
+
+def test_migration_ignores_a_launcher_the_plugin_does_not_ship(tmp_path):
+    src = _tree(tmp_path / "plugin", {"skills/crew-start/SKILL.md": "start v2\n"})
+    proj = _tree(tmp_path / "copies", {".claude/skills/crew-run.py": "mine\n"})
+    assert _status(proj, src) == {}

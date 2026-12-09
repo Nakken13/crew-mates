@@ -2,8 +2,8 @@
 name: crew-new-task
 description: Creates a crew task (TODO or CURRENT_TASKS) with its file and batch entry — written inline for a single task with a clear zone, through the manager persona for a multi-task breakdown or an ambiguous zone. Also triggers on — "/crew-new-task", "crée une tâche", "ajoute au backlog", "découpe ça en tâches", "create a task", "add to the backlog", "break this into tasks".
 allowed-tools:
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state)
 ---
 
 Standardizes task creation. The rules it needs are inlined below, so there is
@@ -48,25 +48,24 @@ would create a phantom `crew/` there.
 ## Steps
 
 1. **State** (duplicates, active zones, team mode) — already read when this
-   skill loaded: task slugs per folder, the `remote_claims` flag, then the
-   `count` JSON:
+   skill loaded — JSON `tasks` (slugs per `TODO`/`CURRENT_TASKS`/`PAUSED`),
+   `remote_claims` (team mode) and `count` (active zones; `{"error": …}` if it
+   failed):
 
-!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || echo "CREW_ERROR: no python interpreter found"`
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" new-task-state || echo "CREW_ERROR: crew-run.py could not run (launcher missing or no python3/python)"`
 
-   **No Bash call for it.** Only if it starts with `CREW_ERROR:` (quote it to
-   the user), run the equivalent by hand — it also defines the `$HOOK` used in
-   step 2:
+   **No Bash call for it.** Only if it starts with `CREW_ERROR:` or shows a raw
+   command instead of JSON (quote it to the user), run it by hand (same JSON):
 
    ```bash
    ROOT="$(git rev-parse --show-toplevel)"
    HOOK="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLUGIN_ROOT/scripts}"; HOOK="${HOOK:-$ROOT/crew}/crew_hook.py"
-   ls "$ROOT"/crew/{TODO,CURRENT_TASKS,PAUSED}/; CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" count
-   grep -c "remote_claims : true" "$ROOT/crew/CLAUDE_CONTEXT/CREW_CONFIG.md" 2>/dev/null
+   CLAUDE_PROJECT_DIR="$ROOT" python "$HOOK" new-task-state
    ```
 
    Existing task with the same intent → stop, no duplicate. Ambiguous product
    or scope call → `ceo` first.
-2. **Remote claims** (only if step 1 shows `remote_claims: true`; define
+2. **Remote claims** (only if step 1 shows `"remote_claims": true`; define
    `ROOT` and `HOOK` with the first two lines of the step 1 snippet in the same
    Bash call):
    `python "$HOOK" claims check-dup --title "<title>" --zone "<zones>"` before

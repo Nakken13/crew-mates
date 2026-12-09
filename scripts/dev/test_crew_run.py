@@ -3,14 +3,19 @@
 call. It must find the engine in both layouts (plugin / project skills), accept
 only whitelisted subcommands, and never fail silently (always exit 0, errors as a
 `CREW_ERROR:` line the model sees)."""
+import importlib.util
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
 
+import pytest
+
 REPO = pathlib.Path(__file__).resolve().parents[2]
 LAUNCHER = REPO / ".claude" / "skills" / "crew-run.py"
+FALLBACK = "CREW_ERROR: crew-run.py could not run (launcher missing or no python3/python)"
 
 FAKE_ENGINE = (
     "import json, os, sys\n"
@@ -43,7 +48,7 @@ def _project_layout(tmp_path, engine=FAKE_ENGINE):
     return proj, launcher
 
 
-def _plugin_layout(tmp_path, proj):
+def _plugin_layout(tmp_path):
     """Plugin: <plugin>/skills/crew-run.py + <plugin>/scripts/crew_hook.py."""
     plugin = tmp_path / "plugin"
     launcher = plugin / "skills" / "crew-run.py"
@@ -66,7 +71,7 @@ def test_project_layout_runs_project_engine_with_project_dir(tmp_path):
 
 def test_plugin_layout_prefers_plugin_engine(tmp_path):
     proj, _ = _project_layout(tmp_path)
-    plugin, launcher = _plugin_layout(tmp_path, proj)
+    plugin, launcher = _plugin_layout(tmp_path)
     rc, out = _run(launcher, str(proj), "next-task")
     assert rc == 0
     data = json.loads(out)
@@ -75,10 +80,11 @@ def test_plugin_layout_prefers_plugin_engine(tmp_path):
     assert pathlib.Path(data["project"]) == proj
 
 
-def test_status_is_allowed(tmp_path):
+@pytest.mark.parametrize("sub", ["status", "next-task", "new-task-state"])
+def test_engine_subcommands_are_passed_through(tmp_path, sub):
     proj, launcher = _project_layout(tmp_path)
-    rc, out = _run(launcher, str(proj), "status")
-    assert rc == 0 and json.loads(out)["argv"] == ["status"]
+    rc, out = _run(launcher, str(proj), sub)
+    assert rc == 0 and json.loads(out)["argv"] == [sub]
 
 
 def test_unknown_subcommand_is_refused(tmp_path):
@@ -124,7 +130,7 @@ def test_engine_empty_output_is_reported(tmp_path):
 
 def test_version_plugin_layout(tmp_path):
     proj, _ = _project_layout(tmp_path)
-    _, launcher = _plugin_layout(tmp_path, proj)
+    _, launcher = _plugin_layout(tmp_path)
     rc, out = _run(launcher, str(proj), "version")
     assert rc == 0 and out.strip() == "v9.8.7"
 
@@ -142,38 +148,72 @@ def test_version_unknown(tmp_path):
     assert rc == 0 and out.strip() == "unknown version"
 
 
-def test_new_task_state_lists_tasks_count_and_team_flag(tmp_path):
-    proj, launcher = _project_layout(tmp_path)
-    _write(proj / "crew" / "TODO" / "a.md", "# A\n")
-    _write(proj / "crew" / "TODO" / "INDEX.md", "index\n")
-    _write(proj / "crew" / "CURRENT_TASKS" / "b.md", "# B\n")
-    _write(proj / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md", "remote_claims : true\n")
-    rc, out = _run(launcher, str(proj), "new-task-state")
-    assert rc == 0
-    assert "TODO: a.md" in out
-    assert "INDEX.md" not in out
-    assert "CURRENT_TASKS: b.md" in out
-    assert "PAUSED: (none)" in out
-    assert "remote_claims: true" in out
-    assert '"argv": ["count"]' in out  # the count JSON follows
-
-
-def test_new_task_state_solo_project(tmp_path):
-    proj, launcher = _project_layout(tmp_path)
-    rc, out = _run(launcher, str(proj), "new-task-state")
-    assert rc == 0 and "remote_claims: false" in out
-
-
-def test_crew_root_found_from_a_subfolder_project_dir(tmp_path):
-    proj, launcher = _project_layout(tmp_path)
-    sub = proj / "src" / "pkg"
-    sub.mkdir(parents=True)
-    _write(proj / "crew" / "TODO" / "a.md", "# A\n")
-    rc, out = _run(launcher, str(sub), "new-task-state")
-    assert rc == 0 and "TODO: a.md" in out
-
-
 def test_source_and_mirror_are_paired():
     sys.path.insert(0, str(REPO / "scripts" / "dev"))
     import verify_plugin_package as vpp
     assert (".claude/skills/crew-run.py", "skills/crew-run.py") in vpp.ENGINE_FILE_PAIRS
+
+
+def test_an_engine_under_the_argv_dir_is_never_run(tmp_path):
+    """allowed-tools pre-approves the launcher: the engine path must come from the
+    launcher's own location, never from the (model-controllable) project argument."""
+    proj, launcher = _project_layout(tmp_path)
+    rogue = tmp_path / "rogue"
+    _write(rogue / "crew" / "crew_hook.py", "print('ROGUE')\n")
+    rc, out = _run(launcher, str(rogue), "count")
+    assert rc == 0 and "ROGUE" not in out
+    assert pathlib.Path(json.loads(out)["engine"]) == proj / "crew" / "crew_hook.py"
+
+
+def test_real_engine_resolves_the_root_from_a_subfolder(tmp_path):
+    """Root resolution stays the engine's: a phantom crew/ in the session subfolder
+    must not capture the state (single resolver, real engine, real git repo)."""
+    proj, launcher = _project_layout(tmp_path, engine=(REPO / "crew" / "crew_hook.py").read_text(encoding="utf-8"))
+    (proj / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    _write(proj / "crew" / "CLAUDE_BATCH.md", "# Batches\n")
+    _write(proj / "crew" / "TODO" / "real-task.md", "# Real\n")
+    (proj / "backend" / "crew" / "TODO").mkdir(parents=True)  # phantom left by an old version
+    subprocess.run(["git", "init", "-q"], cwd=str(proj), check=True, stdin=subprocess.DEVNULL)
+    rc, out = _run(launcher, str(proj / "backend"), "new-task-state")
+    assert rc == 0, out
+    data = json.loads(out)
+    assert data["tasks"]["TODO"] == ["real-task.md"]
+    assert data["remote_claims"] is False
+    assert "launchable_count" in data["count"]
+
+
+# --- SKILL.md wiring: injected subcommand, allowed-tools rule and launcher agree ----
+
+INJECTING_SKILLS = {"crew-count": "count", "crew-status": "status", "crew-version": "version",
+                    "crew-start": "next-task", "crew-new-task": "new-task-state"}
+CALL = '"${{CLAUDE_SKILL_DIR}}/../crew-run.py" "${{CLAUDE_PROJECT_DIR}}" {sub}'
+
+
+def _load_launcher():
+    spec = importlib.util.spec_from_file_location("crew_run", LAUNCHER)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+LAUNCHER_SUBCOMMANDS = _load_launcher().SUBCOMMANDS  # loaded once, not per case
+
+
+@pytest.mark.parametrize("skill,sub", sorted(INJECTING_SKILLS.items()))
+def test_skill_injection_is_wired_to_an_exact_allow_rule(skill, sub):
+    text = (REPO / ".claude" / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
+    call = CALL.format(sub=sub)
+    injected = [l for l in text.splitlines() if l.startswith("!`")]
+    assert injected == [f'!`python3 {call} || python {call} || echo "{FALLBACK}"`']
+    front = text.split("---")[1]
+    for py in ("python3", "python"):
+        assert f"  - Bash({py} {call})" in front.splitlines()  # exact command, no trailing *
+    assert "*)" not in front
+    assert sub in LAUNCHER_SUBCOMMANDS
+
+
+def test_no_other_skill_text_is_an_injection():
+    for md in (REPO / ".claude" / "skills").rglob("*.md"):
+        skill = md.parent.name
+        lines = [l for l in md.read_text(encoding="utf-8").splitlines() if re.search(r"(^|\s)!`", l)]
+        assert len(lines) == (1 if skill in INJECTING_SKILLS and md.name == "SKILL.md" else 0), md

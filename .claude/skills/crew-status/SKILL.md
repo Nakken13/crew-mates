@@ -2,8 +2,8 @@
 name: crew-status
 description: Read-only report of the crew state — active batches and zones, tasks in progress, unticked AI tests, unclassified TODO. Also triggers on — "/crew-status", "où en est le projet", "état des batchs", "project status", "batch status".
 allowed-tools:
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status)
 ---
 
 Read-only — modifies no file. The computation is done by a deterministic script;
@@ -12,7 +12,7 @@ output) with an on-demand view.
 
 ## Engine output (`crew_hook.py status`, run when this skill loaded)
 
-!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || echo "CREW_ERROR: no python interpreter found"`
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" status || echo "CREW_ERROR: crew-run.py could not run (launcher missing or no python3/python)"`
 
 1. The block above is already the script's JSON — **no Bash call needed**.
    Only if it starts with `CREW_ERROR:` (or shows a raw command instead of

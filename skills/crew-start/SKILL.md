@@ -2,8 +2,8 @@
 name: crew-start
 description: Resumes crew work without saying which task — continues the task in CURRENT_TASKS, otherwise starts an inactive batch from TODO (anti-collision), then codes. Also triggers on — "/crew-start", "continue le travail", "lance la suite", "continue the work", "start the next task".
 allowed-tools:
-  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
-  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" *)
+  - Bash(python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task)
+  - Bash(python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task)
 ---
 
 Single entry point to resume a crew session without naming a task. The task
@@ -22,12 +22,13 @@ repo root (`git rev-parse --show-toplevel`), never from the current cwd
 1. **Choose the task** (read-only, ~0 reasoning tokens). `next-task` already
    ran when this skill loaded:
 
-!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task || echo "CREW_ERROR: no python interpreter found"`
+!`python3 "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task || python "${CLAUDE_SKILL_DIR}/../crew-run.py" "${CLAUDE_PROJECT_DIR}" next-task || echo "CREW_ERROR: crew-run.py could not run (launcher missing or no python3/python)"`
 
    Use that JSON as is — **no Bash call for the first pass**. Run the command
    below by hand only to **rerun** step 1 (after `classify`, a refused claim or
    a hook block: the JSON above is then stale), or if the line above starts with
-   `CREW_ERROR:` (quote it to the user first). Its first two lines define the
+   `CREW_ERROR:` or shows a raw command instead of JSON (quote it to the user
+   first). Its first two lines define the
    `ROOT`/`HOOK` that step 2bis needs (repeat them in that Bash call):
 
    ```bash
