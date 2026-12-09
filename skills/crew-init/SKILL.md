@@ -1,6 +1,7 @@
 ---
 name: crew-init
 description: Bootstraps the crew scaffold (CLAUDE.md, AGENTS.md, crew/…) on a new or existing project — copies, detects the stack, resolves placeholders. Also triggers on — "/crew-init", "initialise le scaffold crew", "initialize the crew scaffold".
+disable-model-invocation: true
 ---
 
 This skill runs the bootstrap already described in prose in the scaffold's

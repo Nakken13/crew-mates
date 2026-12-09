@@ -1,6 +1,7 @@
 ---
 name: crew-dashboard
 description: Launches a local real-time web dashboard (tasks, batches, concurrent sessions) with management actions. Also triggers on — "/crew-dashboard", "interface crew", "dashboard des tâches", "task dashboard".
+disable-model-invocation: true
 ---
 
 Runs `scripts/dashboard/server.py` (FastAPI, `127.0.0.1` only) in a venv

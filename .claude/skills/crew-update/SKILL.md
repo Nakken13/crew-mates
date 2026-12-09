@@ -1,6 +1,7 @@
 ---
 name: crew-update
 description: Updates the engine files of a bootstrapped project to the latest scaffold version, without touching data or overwriting a customized file. Also triggers on — "/crew-update", "mets à jour le scaffold", "update the scaffold".
+disable-model-invocation: true
 ---
 
 This skill runs `crew/crew_update.py` (or `scripts/crew_update.py` in plugin
