@@ -19,7 +19,8 @@ is.
 - **At most one signature effect per screen.**
 - **No decorative effect on work screens** (forms, tables, dashboards,
   settings): base components only.
-- Recolor to the project's tokens and type. Never ship demo colors or demo copy.
+- Recolor to the project's tokens and type. Never ship demo colors, copy, or
+  logos: demo blocks show real brands, which would be fake social proof.
 - A heavy dependency (`three`, `ogl`, `gsap`…) the project does not already
   have → say so and hand it to `architect`.
 
@@ -72,7 +73,7 @@ checked in code versus seen.
 | Field | Content |
 |---|---|
 | Library / component / variant | e.g. React Bits / SplitText / TS-TW |
-| Install | the exact `npx -y shadcn@latest add <url> --yes` (HyperUI: the file URL) |
+| Install | the exact `npx -y shadcn@latest add <url> --yes` (HyperUI: the file URL; Tailark: the block path in `tailark/blocks`, fetched as in sandbox.md) |
 | Dependencies | new ones only |
 | Job | why it is on the screen |
 | Reduced motion | the static equivalent |
