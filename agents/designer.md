@@ -95,12 +95,8 @@ before deciding: Glob `**/ux-intuitive/SKILL.md` in the project, then under
 ## Components — skill `component-libraries`
 
 For any web screen that needs a section, effect or component, follow the
-`component-libraries` skill: decide whether an effect is needed at all, pick
-from its libraries, try it in the temporary sandbox, look at the screenshots.
-`Write`, `Edit` and package installs are for that sandbox only, never the
-repository. If the skill is not in your context, Glob
-`**/component-libraries/SKILL.md` in the project, then under
-`~/.claude/plugins`, and `Read` it first.
+preloaded `component-libraries` skill. If it is not in your context, load it the
+same way as `ux-intuitive` above (`**/component-libraries/SKILL.md`).
 
 ## Response format
 

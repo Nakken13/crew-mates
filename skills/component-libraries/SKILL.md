@@ -14,14 +14,12 @@ The default answer is **none**: a plain, well-spaced layout with the project's
 tokens is not slop. The same animated background and animated title everywhere
 is.
 
-- Each effect has a **job** (guide the eye to the primary action, show a state
-  change, explain a relation). No job → no effect.
+- No **job** → no effect (`ux-intuitive` § 6 and D3 define jobs and the
+  reduced-motion rule; check the library source for the latter).
 - **At most one signature effect per screen.**
 - **No decorative effect on work screens** (forms, tables, dashboards,
   settings): base components only.
 - Recolor to the project's tokens and type. Never ship demo colors or demo copy.
-- Every animated component gets a **reduced-motion** fallback
-  (`prefers-reduced-motion`): check the source; if it has none, specify it.
 - A heavy dependency (`three`, `ogl`, `gsap`…) the project does not already
   have → say so and hand it to `architect`.
 
@@ -44,14 +42,15 @@ is.
 | Tailark | hero and marketing sections | GitHub tree of `tailark/blocks` | raw files (see sandbox.md; `tailark.com` blocks are paid) |
 | HyperUI | projects without React (HTML + Tailwind) | `https://api.github.com/repos/markmead/hyperui/git/trees/main?recursive=1` (paths under `public/examples/`) | `https://raw.githubusercontent.com/markmead/hyperui/main/public/examples/<group>/<category>/<n>.html` |
 
-Indexes are large (up to ~200 KB). **Save to a file, then `Grep` it**; never print
+Indexes are large (up to ~200 KB). **Save to a file, then `Grep` it** (GitHub
+tree indexes are one single line: keep only `tree[].path`, one per line); never print
 or load one whole. React Bits' index also lists paid entries: skip anything
 pointing to `pro.reactbits.dev`. Both React Bits and Magic UI do text: prefer
 React Bits for text, Magic UI for the rest of a landing page. `node` works
 everywhere:
 
 ```bash
-node -e 'fetch(process.argv[1]).then(async r=>{console.log("HTTP",r.status);if(!r.ok)process.exit(1);require("fs").writeFileSync(process.argv[2],await r.text())})' <url> <file>
+node -e 'fetch(process.argv[1]).then(async r=>{console.log("HTTP",r.status);if(!r.ok)process.exit(1);let t=await r.text();if(process.argv[1].includes("/git/trees/"))t=JSON.parse(t).tree.map(x=>x.path).join("\n");require("fs").writeFileSync(process.argv[2],t)})' <url> <file>
 ```
 
 ## Sandbox

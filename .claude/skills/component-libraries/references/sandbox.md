@@ -1,6 +1,7 @@
 # Sandbox procedure
 
-One new folder per try-out, **outside the repository** (session scratchpad, else
+One new folder per session, reused for every candidate (once `app/` exists, only
+`add`, edit `App.tsx` and shoot under a new file name), **outside the repository** (session scratchpad, else
 the OS temp dir). Set `SB` to its absolute path. The working directory resets
 between calls, so **every block starts with `cd "$SB"` on its own line** (with
 `SB=` redefined). Never run an install from the repository.
@@ -54,7 +55,7 @@ kill $P
 ```
 
 Missing browser: `npx -y playwright install chromium`, once.
-When done, delete `app/` (keep the screenshots).
+After the last candidate, delete `app/` (keep the screenshots).
 
 ## HyperUI (no React)
 

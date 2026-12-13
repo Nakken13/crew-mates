@@ -3,6 +3,7 @@
 Each test works on a fake target project and a fake scaffold source in
 tmp_path (never the real repo), real files on disk, real hashing —
 no mocks."""
+import re
 import json
 import pathlib
 import shutil
@@ -665,9 +666,13 @@ def _plugin_source(tmp_path):
 
 
 def test_legacy_engine_ships_every_skill_the_designer_preloads():
-    for rel in ("component-libraries/SKILL.md", "component-libraries/references/sandbox.md",
-                "ux-intuitive/SKILL.md"):
-        assert f".claude/skills/{rel}" in u.ENGINE_FILES_LEGACY
+    root = pathlib.Path(__file__).resolve().parents[1]
+    front = (root / ".claude/agents/designer.md").read_text(encoding="utf-8").split("---")[1]
+    skills = re.findall(r"^  - (\S+)$", front, re.MULTILINE)
+    assert skills
+    for name in skills:
+        for f in (root / ".claude/skills" / name).rglob("*.md"):
+            assert f.relative_to(root).as_posix() in u.ENGINE_FILES_LEGACY
 
 
 def _copies_project(tmp_path):
