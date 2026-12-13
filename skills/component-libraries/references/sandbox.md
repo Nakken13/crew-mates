@@ -29,7 +29,11 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  resolve: { alias: { '@': path.resolve(process.cwd(), 'src') } },
+  resolve: { alias: {
+    '@': path.resolve(process.cwd(), 'src'),
+    'next/image': path.resolve(process.cwd(), 'src/stubs/next-image.tsx'),   // Tailark only
+    'next/link': path.resolve(process.cwd(), 'src/stubs/next-link.tsx'),
+  } },
 })
 CFG
 echo '@import "tailwindcss";' > src/index.css   # the template rules pollute the render
@@ -84,7 +88,7 @@ import path from 'node:path'
 const queue = process.argv.slice(2), seen = new Set(), npm = new Set()
 while (queue.length) {
   const want = path.posix.normalize(queue.shift())
-  if (seen.has(want) || !want.startsWith('registry/')) continue   // never write elsewhere
+  if (seen.has(want) || !/^registry\/[\w@./-]+$/.test(want)) continue   // never write elsewhere (no \ or %)
   seen.add(want)
   let body, file
   for (const c of /\.(tsx?|css)$/.test(want) ? [want] : [want + '.tsx', want + '.ts', want + '/index.tsx']) {
@@ -101,7 +105,9 @@ while (queue.length) {
     else if (!/^(react|next)(\/|$)/.test(spec)) npm.add(spec.split('/').slice(0, spec[0] === '@' ? 2 : 1).join('/'))
   }
 }
-console.log('packages:', [...npm].join(' '))
+const ok = n => /^(@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/.test(n)   // the list goes into a shell command
+console.log('rejected:', [...npm].filter(n => !ok(n)))
+console.log('packages:', [...npm].filter(ok).join(' '))
 JS
 node ../tailark.mjs <path of the block .tsx>
 ```
@@ -116,7 +122,7 @@ npm i <packages>
 mkdir -p src/stubs
 echo 'export default function Image({ priority, fill, ...p }: any) { return <img {...p} /> }' > src/stubs/next-image.tsx
 echo 'export default function Link({ href, ...p }: any) { return <a href={String(href)} {...p} /> }' > src/stubs/next-link.tsx
-node -e 'const fs=require("fs");const f="vite.config.ts";const a=["image","link"].map(n=>`"next/${n}": path.resolve(process.cwd(), "src/stubs/next-${n}.tsx"), `).join("");fs.writeFileSync(f,fs.readFileSync(f,"utf8").replace("alias: { ","alias: { "+a))'
 ```
 
-Then render the block's default export in `src/App.tsx`.
+Then render the block's default export in `src/App.tsx`. Root-relative demo
+assets (`/payments.png`…) are not fetched: swap them for placeholders.
