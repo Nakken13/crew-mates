@@ -50,12 +50,12 @@ crew-mates ships **7 specialist agents** (Claude Code subagents, called *persona
 | `ceo` | Prioritising, cutting scope, "is this worth building?" | A recommendation framed in ROI and risk. |
 | `manager` | A request must be broken into trackable work. | Task files and batches (writes only under `crew/`). |
 | `architect` | Choosing a library or pattern, refactor now or later. | The trade-offs and a pick. |
-| `designer` | A UX decision with real ambiguity: flows, onboarding, specs. | Concrete specs and a critique, plus the `ux-intuitive` deliverables: color roles, button system, motion, emotion map, zero-thinking checklist. |
+| `designer` | A UX decision with real ambiguity (flows, onboarding, specs), or choosing components. | Concrete specs and a critique, plus the `ux-intuitive` deliverables: color roles, button system, motion, emotion map, zero-thinking checklist. |
 | `comms` | Landing copy, emails, posts, brand voice. | Ready-to-use copy. |
 | `social` | Organic social distribution. | Platform, format, cadence and a test plan. |
 | `seo` | Search, store or AI-answer visibility. | Keywords, indexability, listing and a test plan with thresholds. |
 
-Most agents are read-only advisers. `manager` writes task files under `crew/` and `comms` writes copy; none of them implements your feature.
+Most agents are read-only advisers (`designer` can write, but only in a temporary sandbox where it tries components). `manager` writes task files under `crew/` and `comms` writes copy; none of them implements your feature.
 
 `manager`, `comms`, `social` and `seo` run on Sonnet (`model: sonnet`, a fraction of Opus's price); `ceo`, `architect` and `designer` inherit your session model, because their calls need the strongest judgment.
 
@@ -208,6 +208,7 @@ Plenty of scaffolds give you a prompt template and a folder layout. crew-mates t
 | ⚡ 10 `/crew-*` skills | Drive the whole lifecycle deterministically (see [Commands](#-commands)). |
 | 🎭 8 agents in `agents/` | Specialist subagents for decisions (`ceo`, `manager`, `architect`, `designer`, `comms`, `social`, `seo`) that Claude can consult in parallel, plus a read-only `reviewer` used by `/crew-close-task`. |
 | 🎨 `ux-intuitive` skill | The designer's UX decision system, preloaded into the `designer` agent: color roles, button system, purposeful motion, error prevention, expert patterns and emotional design, so end users never have to think. |
+| 🧩 `component-libraries` skill | Lets the designer pick real components from six free libraries and look at them in a sandbox before recommending, with rules against generic "AI slop". |
 | 🪝 `crew_hook.py` | One file, three hooks: the `PreToolUse` gate, the `SessionStart` digest, the `Stop` sync. |
 | 🪝 `spec_to_task_hook.py` | Runs asynchronously on file writes, keeping specs and tasks in sync. |
 | 🎛️ `hooks/register.ts` + `hooks/mods/*` | The 12 zero-token UI mods. |

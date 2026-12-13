@@ -138,6 +138,8 @@ ENGINE_FILE_PAIRS = [
     (".claude/skills/ux-intuitive/references/platform-specs.md", "skills/ux-intuitive/references/platform-specs.md"),
     (".claude/skills/ux-intuitive/references/expert-patterns.md", "skills/ux-intuitive/references/expert-patterns.md"),
     (".claude/skills/ux-intuitive/references/emotional-design.md", "skills/ux-intuitive/references/emotional-design.md"),
+    # component-libraries: preloaded by the designer persona too.
+    (".claude/skills/component-libraries/SKILL.md", "skills/component-libraries/SKILL.md"),
     # Personas (.claude/agents/*.md <-> agents/*.md) are compared by glob in
     # check_engine_files_copied, so adding one needs no entry here.
     # crew/crew_hook.py and crew/spec_to_task_hook.py are byte-compared in

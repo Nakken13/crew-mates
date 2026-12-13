@@ -7,7 +7,7 @@ If `graphify-out/graph.json` exists: `graphify query "<question>"` before any ra
 Adapt/remove lines that do not fit the stack.
 
 - Architecture/exploration before raw reading → `graphify`.
-- UI (adapt to the stack): new component/redesign → `designer` if flows/specs are undecided (it applies its preloaded `ux-intuitive` skill: color roles, button system, motion, emotion map, zero-thinking checklist), then `design-taste-frontend` (anti-slop), `frontend-design`, `ui-ux-pro-max`; audit/touch-up of a screen → `impeccable`; chart → `dataviz` before the code; RN animation → `motion-design-rn` + `accessibility-motion` (reduced-motion mandatory), `haptics` if touch, no sound by default.
+- UI (adapt to the stack): new component/redesign → `designer` if flows/specs are undecided (it applies its preloaded `ux-intuitive` skill: color roles, button system, motion, emotion map, zero-thinking checklist; it also picks and tries components with `component-libraries`), then `design-taste-frontend` (anti-slop), `frontend-design`, `ui-ux-pro-max`; audit/touch-up of a screen → `impeccable`; chart → `dataviz` before the code; RN animation → `motion-design-rn` + `accessibility-motion` (reduced-motion mandatory), `haptics` if touch, no sound by default.
 - Bug/failing test → `systematic-debugging` before any fix.
 - Feature or fix → `test-driven-development` (test before code). Ambiguous feature → `brainstorming` first.
 - 2+ independent tasks → `dispatching-parallel-agents`; workspace isolation → `using-git-worktrees`; in-session plan with independent tasks → `subagent-driven-development`.
@@ -24,7 +24,7 @@ Adapt/remove lines that do not fit the stack.
 
 Roles, not procedures; dispatch when the decision has ≥2 real options in the domain (or on request), never for an obvious answer. `architect`: strict (real doubt included); the others at your judgment. Personas never implement.
 
-`ceo` prioritization/scope · `manager` task breakdown/batches (writes under `crew/`) · `architect` structuring technical choice · `designer` UX/UI decision · `comms` copy/brand tone · `social` social-network distribution · `seo` search/store visibility (if public web surface). Starting an existing task → `/crew-start`, not `manager`. Detailed criteria: `crew/CLAUDE_CONTEXT/LIFECYCLE.md` § Personas.
+`ceo` prioritization/scope · `manager` task breakdown/batches (writes under `crew/`) · `architect` structuring technical choice · `designer` UX/UI decision and component picks · `comms` copy/brand tone · `social` social-network distribution · `seo` search/store visibility (if public web surface). Starting an existing task → `/crew-start`, not `manager`. Detailed criteria: `crew/CLAUDE_CONTEXT/LIFECYCLE.md` § Personas.
 
 ## Dedicated crew commands (`/crew-*`)
 

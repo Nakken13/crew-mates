@@ -8,6 +8,7 @@ version numbers match the `version` field in
 
 ## [Unreleased]
 
+- **`designer` picks real components (1.9.0)** — new `component-libraries` skill (shadcn/ui, React Bits, Magic UI, Motion Primitives, Tailark, HyperUI), with anti-slop rules (no effect by default, one signature effect per screen). The designer gains `Write`/`Edit` to try components in a temporary sandbox outside the repository and screenshot them; that limit is an instruction, not an enforced restriction, and trying a component runs third-party packages. Run `/crew-update` to refresh routing text in existing projects.
 - **Template ships the Auto-commit-on-closure section (1.8.2)** — `template/crew/CLAUDE_CONTEXT/AGENTS.md` now documents the local-only `crew/` commit made when a task is closed (never pushed); run `/crew-update` in existing projects to receive it.
 - **`crew_update.py --report` (1.8.1)** — read-only markdown report (statuses grouped, truncated local→source diffs, line-ending-only note); rejected with any writing flag. `/crew-update` step 4 runs it instead of rebuilding the diffs by hand.
 - **Subagent model routing table (1.8.1)** — `LIFECYCLE.md` § Subagent model routing (phase → model): `Explore` on haiku, judgment phases stay sonnet / session model; `classify` on haiku rejected after a pilot (incomplete zones).
