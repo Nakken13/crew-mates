@@ -1,6 +1,7 @@
 # Designer: component libraries — design
 
-Status: awaiting approval.
+Status: approved 2026-12-13. Changed after review: Tailark comes from its free
+GitHub repository, its `tailark.com` blocks being paid.
 
 ## Intent
 
@@ -32,11 +33,11 @@ only then recommends.
 | React Bits | text effects, backgrounds | `reactbits.dev/r/{name}.json`, name = `<Component>-<JS\|TS>-<CSS\|TW>` |
 | Magic UI | landing effects | `magicui.design/r/{name}.json` |
 | Motion Primitives | transitions | `motion-primitives.com/c/{name}.json` |
-| Tailark | hero and marketing sections | `tailark.com/r/{name}.json` |
+| Tailark | hero and marketing sections | GitHub `tailark/blocks` |
 | HyperUI | projects without React (HTML + Tailwind) | GitHub `markmead/hyperui` |
 
 The React Bits, Magic UI, Motion Primitives and shadcn item URLs answered 200 on
-2026-12-13. Tailark's URL comes from the shadcn registry list; no item was fetched.
+2026-12-13. Tailark's registry blocks answer 401 (paid), hence GitHub.
 
 ## Parts
 

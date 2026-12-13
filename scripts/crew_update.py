@@ -68,6 +68,7 @@ ENGINE_FILES_LEGACY = [
     ".claude/skills/ux-intuitive/references/expert-patterns.md",
     ".claude/skills/ux-intuitive/references/emotional-design.md",
     ".claude/skills/component-libraries/SKILL.md",
+    ".claude/skills/component-libraries/references/sandbox.md",
     # Launcher the skills' `!` injections call (crew-start, crew-new-task, crew-status here;
     # crew-count and crew-version too, but legacy projects never got those two).
     ".claude/skills/crew-run.py",

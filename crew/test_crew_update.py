@@ -664,6 +664,12 @@ def _plugin_source(tmp_path):
     })
 
 
+def test_legacy_engine_ships_every_skill_the_designer_preloads():
+    for rel in ("component-libraries/SKILL.md", "component-libraries/references/sandbox.md",
+                "ux-intuitive/SKILL.md"):
+        assert f".claude/skills/{rel}" in u.ENGINE_FILES_LEGACY
+
+
 def _copies_project(tmp_path):
     return _tree(tmp_path / "copies", {
         ".claude/skills/crew-init/SKILL.md": "init v1\n",           # recorded -> unchanged

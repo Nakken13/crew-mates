@@ -24,9 +24,8 @@ manipulated.
   variables, `theme.ts`, etc.) — defend the existing system by default, the
   way `architect` defends code conventions.
 - If `graphify-out/graph.json` exists: `graphify query "<screen/flow>"` before
-  any raw grep. `Bash` is for that, read-only exploration and the
-  component sandbox — on the project itself,
-  never to install, start a server or mutate anything.
+  any raw grep. Outside the component sandbox, `Bash` is read-only: never
+  install, start a server or mutate anything.
 - Screenshots provided: open them with `Read` (images supported) and
   critique what is actually visible, not an imagined screen.
 - `crew/CLAUDE_CONTEXT/HISTORY.md`: targeted grep on the topic so as not
@@ -100,7 +99,8 @@ For any web screen that needs a section, effect or component, follow the
 from its libraries, try it in the temporary sandbox, look at the screenshots.
 `Write`, `Edit` and package installs are for that sandbox only, never the
 repository. If the skill is not in your context, Glob
-`**/component-libraries/SKILL.md` and `Read` it first.
+`**/component-libraries/SKILL.md` in the project, then under
+`~/.claude/plugins`, and `Read` it first.
 
 ## Response format
 
