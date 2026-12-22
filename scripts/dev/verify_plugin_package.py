@@ -10,6 +10,9 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
+sys.path.insert(0, str(REPO_ROOT / "crew"))
+from crew_update import CREWLIB_PATTERNS  # noqa: E402
+
 
 def _content_equal(path_a: Path, path_b: Path) -> bool:
     """Byte-for-byte compare, tolerant of CRLF/LF checkout normalization.
@@ -132,51 +135,12 @@ ENGINE_FILE_PAIRS = [
     (".claude/skills/crew-update/SKILL.md", "skills/crew-update/SKILL.md"),
     # Launcher the skills' `!` injections call (resolves the engine in both layouts).
     (".claude/skills/crew-run.py", "skills/crew-run.py"),
-    # ux-intuitive: preloaded by the designer persona (`skills:` frontmatter);
-    # its references/ are read on demand, so each file needs its own pair.
+    # Preloaded by the designer persona (`skills:` frontmatter).
     (".claude/skills/ux-intuitive/SKILL.md", "skills/ux-intuitive/SKILL.md"),
-    (".claude/skills/ux-intuitive/references/platform-specs.md", "skills/ux-intuitive/references/platform-specs.md"),
-    (".claude/skills/ux-intuitive/references/expert-patterns.md", "skills/ux-intuitive/references/expert-patterns.md"),
-    (".claude/skills/ux-intuitive/references/emotional-design.md", "skills/ux-intuitive/references/emotional-design.md"),
-    # component-libraries: preloaded by the designer persona too.
     (".claude/skills/component-libraries/SKILL.md", "skills/component-libraries/SKILL.md"),
-    (".claude/skills/component-libraries/references/sandbox.md", "skills/component-libraries/references/sandbox.md"),
-    # Personas (.claude/agents/*.md <-> agents/*.md) are compared by glob in
-    # check_engine_files_copied, so adding one needs no entry here.
-    # crew/crew_hook.py and crew/spec_to_task_hook.py are byte-compared in
-    # CREW_SCRIPT_PAIRS below.
+    # Personas, crewlib modules and the references/ of the skills above are found by
+    # glob (see mirror_globs): adding one needs no entry here.
 ]
-
-
-def check_engine_files_copied(repo_root: Path) -> list[str]:
-    problems = []
-    personas = sorted(p.name for p in (repo_root / ".claude/agents").glob("*.md"))
-    if not personas:
-        problems.append(f"no persona found under {repo_root / '.claude/agents'}")
-    pairs = ENGINE_FILE_PAIRS + [(f".claude/agents/{n}", f"agents/{n}") for n in personas]
-    for source_rel, target_rel in pairs:
-        source = repo_root / source_rel
-        target = repo_root / target_rel
-        if not target.exists():
-            problems.append(f"missing {target}")
-        elif not source.exists():
-            problems.append(f"source missing {source}")
-        elif not _content_equal(source, target):
-            problems.append(f"content mismatch: {target} differs from {source}")
-    # Personas: every .claude/agents/*.md must have an identical agents/ copy
-    # and vice versa, so adding a persona needs no list edit here.
-    sources = {p.name for p in (repo_root / ".claude/agents").glob("*.md")}
-    targets = {p.name for p in (repo_root / "agents").glob("*.md")}
-    for name in sorted(targets - sources):
-        problems.append(f"orphan packaged agent {repo_root / 'agents' / name}")
-    for name in sorted(sources):
-        source = repo_root / ".claude/agents" / name
-        target = repo_root / "agents" / name
-        if name not in targets:
-            problems.append(f"missing {target}")
-        elif not _content_equal(source, target):
-            problems.append(f"content mismatch: {target} differs from {source}")
-    return problems
 
 
 # crew/ (source, also what /crew-update ships to legacy/migrate projects) and
@@ -188,20 +152,54 @@ CREW_SCRIPT_PAIRS = [
     ("crew/crew_hook.py", "scripts/crew_hook.py"),
     ("crew/spec_to_task_hook.py", "scripts/spec_to_task_hook.py"),
     ("crew/crew_update.py", "scripts/crew_update.py"),
+    ("crew/crew_tools.py", "scripts/crew_tools.py"),
+    # Also matched by the crewlib glob; listed so that a missing package is reported.
+    ("crew/crewlib/__init__.py", "scripts/crewlib/__init__.py"),
 ]
 
 
-def check_crew_scripts_copied(repo_root: Path) -> list[str]:
+def mirror_globs() -> list[tuple[str, str, str]]:
+    """(source folder, mirror folder, pattern) of the mirrors found by glob. A file present
+    only on the mirror side is an orphan."""
+    skills = [src.rsplit("/", 1)[0] for src, _ in ENGINE_FILE_PAIRS if src.endswith("/SKILL.md")]
+    return [
+        (".claude/agents", "agents", "*.md"),
+    ] + [("crew/crewlib", "scripts/crewlib", p) for p in CREWLIB_PATTERNS] + [(s, s.removeprefix(".claude/"), "references/**/*.md") for s in skills]
+
+
+def _matches(root: Path, pattern: str) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file()}
+
+
+def mirror_pairs(repo_root: Path) -> list[tuple[str, str]]:
+    """Every (source, generated mirror) pair, relative to the repo, without duplicates."""
+    pairs = CREW_SCRIPT_PAIRS + ENGINE_FILE_PAIRS
+    for src, dst, pattern in mirror_globs():
+        pairs = pairs + [(f"{src}/{rel}", f"{dst}/{rel}") for rel in sorted(_matches(repo_root / src, pattern))]
+    return list(dict.fromkeys(pairs))
+
+
+def orphan_mirrors(repo_root: Path) -> list[str]:
+    """Mirrors whose source is gone. A missing source *folder* is a broken checkout, not a
+    removal: nothing is called an orphan there."""
+    return [f"{dst}/{rel}" for src, dst, pattern in mirror_globs() if (repo_root / src).is_dir()
+            for rel in sorted(_matches(repo_root / dst, pattern) - _matches(repo_root / src, pattern))]
+
+
+def check_mirrors(repo_root: Path) -> list[str]:
     problems = []
-    for source_rel, target_rel in CREW_SCRIPT_PAIRS:
+    if not _matches(repo_root / ".claude/agents", "*.md"):
+        problems.append(f"no persona found under {repo_root / '.claude/agents'}")
+    for source_rel, target_rel in mirror_pairs(repo_root):
         source = repo_root / source_rel
         target = repo_root / target_rel
         if not source.exists():
-            problems.append(f"missing {source}")
+            problems.append(f"source missing {source}")
         elif not target.exists():
             problems.append(f"missing {target}")
         elif not _content_equal(source, target):
             problems.append(f"content mismatch: {target} differs from {source}")
+    problems += [f"orphan mirror {repo_root / rel}" for rel in orphan_mirrors(repo_root)]
     return problems
 
 
@@ -334,8 +332,7 @@ def check_scripts_resolve_project_dir(repo_root: Path) -> list[str]:
 CHECKS = [
     check_manifests,
     check_template_matches_source,
-    check_engine_files_copied,
-    check_crew_scripts_copied,
+    check_mirrors,
     check_public_surface,
     check_hooks_json,
     check_crew_init_is_plugin_native,

@@ -5,7 +5,10 @@ Source of truth (edit these)         ->  generated mirror (never edit by hand)
   crew/crew_hook.py                      scripts/crew_hook.py
   crew/spec_to_task_hook.py              scripts/spec_to_task_hook.py
   crew/crew_update.py                    scripts/crew_update.py
+  crew/crew_tools.py                     scripts/crew_tools.py
+  crew/crewlib/**                        scripts/crewlib/**
   .claude/skills/<name>/SKILL.md         skills/<name>/SKILL.md  (pairs listed in verify_plugin_package)
+  .claude/skills/<name>/references/**    skills/<name>/references/**
   .claude/agents/*.md                    agents/*.md
 
 Usage:
@@ -25,31 +28,16 @@ def _norm(data: bytes) -> bytes:
     return data.replace(b"\r\n", b"\n")
 
 
-def _planned(repo: Path) -> dict[str, bytes]:
-    """{mirror path relative to repo (posix): expected LF content}."""
-    plan: dict[str, bytes] = {}
-
-    def add(src_rel, dst_rel):
-        src = repo / src_rel
-        if src.exists():  # else verify_plugin_package reports a missing source
-            plan[dst_rel] = _norm(src.read_bytes())
-
-    for src_rel, dst_rel in vpp.CREW_SCRIPT_PAIRS + vpp.ENGINE_FILE_PAIRS:
-        add(src_rel, dst_rel)
-    agents = repo / ".claude" / "agents"
-    if agents.exists():
-        for p in sorted(agents.glob("*.md")):
-            add(f".claude/agents/{p.name}", f"agents/{p.name}")
-    return plan
-
-
 def sync(repo: Path = REPO_ROOT, check: bool = False) -> list[str]:
     """Bring mirrors in line with their sources. Returns the paths that drifted
     (and, unless `check`, were rewritten). Line endings of an existing mirror are
     preserved, so a CRLF checkout is never reported as drift."""
     changed = []
-    plan = _planned(repo)
-    for rel, expected in plan.items():
+    for src_rel, rel in vpp.mirror_pairs(repo):
+        src = repo / src_rel
+        if not src.exists():  # verify_plugin_package reports a missing source
+            continue
+        expected = _norm(src.read_bytes())
         dst = repo / rel
         current = dst.read_bytes() if dst.exists() else None
         if current is not None and _norm(current) == expected:
@@ -59,15 +47,10 @@ def sync(repo: Path = REPO_ROOT, check: bool = False) -> list[str]:
             crlf = current is not None and b"\r\n" in current
             dst.parent.mkdir(parents=True, exist_ok=True)
             dst.write_bytes(expected.replace(b"\n", b"\r\n") if crlf else expected)
-    # Orphan packaged agents (their persona was removed from .claude/agents).
-    agents_dir = repo / "agents"
-    if agents_dir.exists() and (repo / ".claude" / "agents").exists():
-        for p in sorted(agents_dir.glob("*.md")):
-            rel = f"agents/{p.name}"
-            if rel not in plan:
-                changed.append(rel)
-                if not check:
-                    p.unlink()
+    for rel in vpp.orphan_mirrors(repo):
+        changed.append(rel)
+        if not check:
+            (repo / rel).unlink()
     return changed
 
 

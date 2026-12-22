@@ -97,15 +97,34 @@ def project_path(project_root, rel):
     return rel
 
 
+def _glob_files(project_root, source_root, patterns):
+    """Files matching `patterns` in the project or, if given, the source: adding a file to
+    the scaffold needs no list edit. Union of both sides so a new file (source only) is
+    created and a file removed from the source (project only) is still detected as `removed`."""
+    roots = [pathlib.Path(r) for r in (project_root, source_root) if r is not None]
+    return sorted({p.relative_to(r).as_posix() for r in roots for pattern in patterns
+                   for p in r.glob(pattern) if p.is_file()})
+
+
 def legacy_persona_files(project_root, source_root=None):
-    """Legacy personas (`.claude/agents/*.md`) derived from a glob over the
-    target project and, if given, the source: adding a persona to the
-    scaffold needs no list edit. Union of both sides so a new persona
-    (source only) is created and a persona removed from the source (project
-    only) is still detected as `removed`."""
-    roots = [r for r in (project_root, source_root) if r is not None]
-    names = {p.name for r in roots for p in (pathlib.Path(r) / ".claude/agents").glob("*.md")}
-    return [f".claude/agents/{n}" for n in sorted(names)]
+    """Legacy personas."""
+    return _glob_files(project_root, source_root, [".claude/agents/*.md"])
+
+
+# Shipped files of crew/crewlib/, also read by scripts/dev/verify_plugin_package.py.
+CREWLIB_PATTERNS = ("**/*.py", "profiles/**/*.md")
+
+
+def crewlib_files(project_root, source_root=None):
+    """`crew_tools.py` and the crewlib package."""
+    return ["crew/crew_tools.py"] + _glob_files(project_root, source_root,
+                                                [f"crew/crewlib/{p}" for p in CREWLIB_PATTERNS])
+
+
+def skill_reference_files(project_root, source_root=None):
+    """references/ of the skills a legacy project receives: a SKILL.md never arrives without them."""
+    return _glob_files(project_root, source_root,
+                       [f".claude/skills/{name}/references/**/*.md" for name in LEGACY_SKILL_NAMES])
 
 
 def hash_file(path):
@@ -717,13 +736,18 @@ def migrate_names(project_root, apply=False):
 def engine_whitelist(mode, project_root, source_root=None):
     """Engine files /crew-update syncs for a mode (see detect_mode()). In "migrate" the
     skills/agents come from the plugin (only offered for removal, never re-synced) and the
-    local hook scripts are refreshed only where they already exist, never created."""
+    local hook scripts are refreshed only where they already exist, never created; crewlib
+    follows a local crew_hook.py, which imports it."""
     whitelist = list(ENGINE_FILES_COMMON)
     if mode == "legacy":
-        whitelist += ENGINE_FILES_LEGACY + legacy_persona_files(project_root, source_root)
+        whitelist += (ENGINE_FILES_LEGACY + crewlib_files(project_root, source_root)
+                      + skill_reference_files(project_root, source_root)
+                      + legacy_persona_files(project_root, source_root))
     elif mode == "migrate":
         whitelist += [rel for rel in MIGRATE_KEPT_FILES if (pathlib.Path(project_root) / rel).is_file()]
-    return whitelist
+        if "crew/crew_hook.py" in whitelist:
+            whitelist += crewlib_files(project_root, source_root)
+    return list(dict.fromkeys(whitelist))
 
 
 def _main():

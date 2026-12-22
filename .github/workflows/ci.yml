@@ -47,5 +47,5 @@ jobs:
           # `claude-code/testing` only exists inside Claude Code; bun:test is API-compatible.
           cp -r hooks "$RUNNER_TEMP/hooks"
           cd "$RUNNER_TEMP/hooks"
-          sed -i "s#'claude-code/testing'#'bun:test'#" mods.test.ts
-          bun test mods.test.ts
+          sed -i "s#'claude-code/testing'#'bun:test'#" ./*.test.ts
+          bun test ./*.test.ts

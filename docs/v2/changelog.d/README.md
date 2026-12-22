@@ -1,0 +1,1 @@
+One file per task, `<task-slug>.md`, holding the bullet(s) to paste as is under `## [Unreleased]` of `CHANGELOG.md` (`- **Title** — what changes for the user.`); the release tasks merge then delete them (decision D14).

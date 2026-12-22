@@ -1046,6 +1046,82 @@ def test_migration_ignores_a_launcher_the_plugin_does_not_ship(tmp_path):
     assert _status(proj, src) == {}
 
 
+# --- crewlib package: shipped by glob --------------------------------------
+
+def _crewlib_source(tmp_path):
+    return _tree(_plugin_source(tmp_path), {
+        "crew/crew_tools.py": "tools v2\n",
+        "crew/crewlib/__init__.py": "",
+        "crew/crewlib/dropped.py": "module v2\n",
+        "crew/crewlib/profiles/web.md": "web v2\n",
+        "crew/crewlib/__pycache__/dropped.cpython-311.pyc": "bytecode",
+    })
+
+
+CREWLIB_FILES = ["crew/crew_tools.py", "crew/crewlib/__init__.py", "crew/crewlib/dropped.py",
+                 "crew/crewlib/profiles/web.md"]
+
+
+def _update(monkeypatch, proj, src):
+    _run_main(monkeypatch, "--project", str(proj), "--source", str(src), "--apply", "--source-version", "2.0.0")
+
+
+def test_manual_clone_receives_the_crewlib_package(tmp_path, monkeypatch):
+    src = _crewlib_source(tmp_path)
+    proj = _copies_project(tmp_path)
+    _update(monkeypatch, proj, src)
+    for rel in CREWLIB_FILES:
+        assert (proj / rel).read_bytes() == (src / rel).read_bytes()
+        assert rel in u.load_scaffold_version(proj)["files"]
+    assert not (proj / "crew/crewlib/__pycache__").exists()
+
+
+def test_manual_clone_receives_skill_references_with_no_list_edit(tmp_path, monkeypatch):
+    """A SKILL.md pointing at references/ must never arrive without them."""
+    rare = ".claude/skills/crew-start/references/rare.md"
+    src = _tree(_plugin_source(tmp_path), {".claude/skills/crew-start/SKILL.md": "start v2\n", rare: "rare\n",
+                                           ".claude/skills/not-legacy/references/x.md": "x\n"})
+    proj = _copies_project(tmp_path)
+    _update(monkeypatch, proj, src)
+    assert (proj / rare).read_text(encoding="utf-8") == "rare\n"
+    assert not (proj / ".claude/skills/not-legacy").exists()
+    whitelist = u.engine_whitelist("legacy", proj, src)
+    assert len(whitelist) == len(set(whitelist))
+
+
+def test_crewlib_module_customized_or_removed_upstream_is_kept(tmp_path, monkeypatch, capsys):
+    src = _crewlib_source(tmp_path)
+    proj = _copies_project(tmp_path)
+    _tree(proj, {"crew/crewlib/dropped.py": "mine\n", "crew/crewlib/old.py": "old\n"})
+    _update(monkeypatch, proj, src)
+    out = capsys.readouterr().out
+    assert "conflict  crew/crewlib/dropped.py" in out and "removed  crew/crewlib/old.py" in out
+    assert (proj / "crew/crewlib/dropped.py").read_text(encoding="utf-8") == "mine\n"
+    assert (proj / "crew/crewlib/old.py").exists()
+
+
+def test_plugin_only_project_never_receives_crewlib(tmp_path, monkeypatch):
+    src = _crewlib_source(tmp_path)
+    proj = _tree(tmp_path / "plugin-only", {"CLAUDE.md": "claude\n", "crew/CLAUDE_CONTEXT/HISTORY.md": "# History\n"})
+    _enable_plugin(proj)
+    _update(monkeypatch, proj, src)
+    assert not (proj / "crew/crewlib").exists()
+    assert not (proj / "crew/crew_tools.py").exists()
+
+
+@pytest.mark.parametrize("has_hook", [True, False])
+def test_migrated_project_receives_crewlib_only_beside_a_local_hook(tmp_path, monkeypatch, has_hook):
+    """The package follows the local crew_hook.py, which imports it."""
+    src = _crewlib_source(tmp_path)
+    proj = _copies_project(tmp_path)
+    if not has_hook:
+        (proj / "crew/crew_hook.py").unlink()
+    _enable_plugin(proj)
+    assert u.detect_mode(proj, source_root=src) == "migrate"
+    _update(monkeypatch, proj, src)
+    assert [(proj / rel).exists() for rel in CREWLIB_FILES] == [has_hook] * len(CREWLIB_FILES)
+
+
 # --- render_report(): markdown report with diffs (--report) ----------------
 
 def test_render_report_groups_statuses_and_diffs_conflicts(project_root, source_root):

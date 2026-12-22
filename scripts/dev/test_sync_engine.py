@@ -66,5 +66,62 @@ def test_sync_removes_orphan_mirror_agents(tmp_path):
     assert not (root / "agents/gone.md").exists()
 
 
+def _crewlib_repo(tmp_path):
+    root = _mini_repo(tmp_path)
+    _write(root, "crew/crew_tools.py", "print('tools')\n")
+    _write(root, "crew/crewlib/__init__.py", "")
+    _write(root, "crew/crewlib/dropped.py", "def cli(argv):\n    return {}\n")
+    _write(root, "crew/crewlib/profiles/web.md", "web\n")
+    _write(root, "crew/crewlib/notes.md", "not shipped\n")
+    _write(root, "crew/crewlib/__pycache__/dropped.cpython-311.pyc", "bytecode")
+    return root
+
+
+def test_a_dropped_crewlib_module_is_mirrored_with_no_list_edit(tmp_path):
+    root = _crewlib_repo(tmp_path)
+    expected = {"scripts/crew_tools.py", "scripts/crewlib/__init__.py", "scripts/crewlib/dropped.py",
+                "scripts/crewlib/profiles/web.md"}
+    drift = se.sync(root, check=True)
+    assert {rel for rel in drift if "crewlib" in rel or "crew_tools" in rel} == expected
+    problems = "\n".join(se.vpp.check_mirrors(root))
+    assert "dropped.py" in problems and "web.md" in problems
+
+    se.sync(root)
+    assert (root / "scripts/crewlib/dropped.py").read_bytes() == (root / "crew/crewlib/dropped.py").read_bytes()
+    assert not (root / "scripts/crewlib/notes.md").exists()
+    assert se.sync(root, check=True) == []
+
+
+def test_skill_references_are_mirrored_with_no_list_edit(tmp_path):
+    root = _mini_repo(tmp_path)
+    _write(root, ".claude/skills/crew-start/references/rare.md", "rare\n")
+    _write(root, ".claude/skills/private-skill/references/x.md", "not packaged\n")
+    se.sync(root)
+    assert (root / "skills/crew-start/references/rare.md").read_text(encoding="utf-8") == "rare\n"
+    assert not (root / "skills/private-skill").exists()
+
+
+def test_orphan_mirrors_are_reported_and_removed(tmp_path):
+    root = _crewlib_repo(tmp_path)
+    orphans = ["scripts/crewlib/gone.py", "scripts/crewlib/profiles/gone.md", "skills/crew-start/references/gone.md"]
+    for rel in orphans:
+        _write(root, rel, "orphan\n")
+    problems = "\n".join(se.vpp.check_mirrors(root)).replace("\\", "/")
+    drift = se.sync(root, check=True)
+    for rel in orphans:
+        assert rel in drift
+        assert f"orphan mirror {(root / rel).as_posix()}" in problems
+    se.sync(root)
+    assert not [rel for rel in orphans if (root / rel).exists()]
+    assert (root / "scripts/crewlib/dropped.py").exists()
+
+
+def test_verifier_reports_a_missing_package():
+    """Globs find nothing in an empty package: the entry files are required by name."""
+    assert ("crew/crew_tools.py", "scripts/crew_tools.py") in se.vpp.CREW_SCRIPT_PAIRS
+    assert ("crew/crewlib/__init__.py", "scripts/crewlib/__init__.py") in se.vpp.CREW_SCRIPT_PAIRS
+
+
 def test_real_repo_has_no_mirror_drift():
     assert se.sync(REPO, check=True) == [], "run: python scripts/dev/sync_engine.py"
+    assert se.vpp.check_mirrors(REPO) == []
