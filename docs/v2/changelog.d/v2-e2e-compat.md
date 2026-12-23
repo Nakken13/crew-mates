@@ -1,0 +1,1 @@
+- **End-to-end tests against 1.9.0 (contributors)** — `scripts/dev/test_v2_e2e.py` drives the real engine through a whole task, two sessions at once, three upgrades from 1.9.0, seven degraded modes and an uninstall. It needs the full Git history (`git fetch --unshallow`); CI now fetches it. Results and known defects: `docs/v2/e2e-results.md`.

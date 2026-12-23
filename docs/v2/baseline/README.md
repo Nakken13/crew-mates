@@ -13,6 +13,8 @@ With the same transcripts, task history, plugin version and absolute dates, two 
 Only this repository is measured: the owner chose not to include a consumer project (question Q2, 2026-12-23).
 **Nothing here can be generalized to other projects.**
 
+`crew-mates-2026-12-23.json` is the second snapshot (`--since 2026-12-23`): the day V2 was built. How to read it: `../e2e-results.md`, § 3.
+
 ## Figures
 
 35 main sessions, 939 main requests, 57 subagent runs, 1283 tool calls.

@@ -1,0 +1,407 @@
+{
+  "format": 1,
+  "created_at": "2026-12-23T21:30:41+00:00",
+  "enough_data": true,
+  "period": {
+    "since": "2026-12-22T23:00:00+00:00",
+    "until": null,
+    "first_main": "2026-12-23",
+    "first_subagent": "2026-12-23",
+    "last": "2026-12-23"
+  },
+  "versions": {
+    "crew_mates": "1.10.0",
+    "claude_code": [
+      "2.1.356",
+      "2.1.357"
+    ],
+    "collector_format": 3
+  },
+  "samples": {
+    "sessions": 34,
+    "main_requests": 1273,
+    "subagent_runs": 76,
+    "subagent_requests": 565,
+    "tool_calls": 2500,
+    "unavailable_transcripts": 0,
+    "unreadable_transcripts": 0
+  },
+  "tokens": {
+    "main": {
+      "input": 2842,
+      "output": 1816662,
+      "cache_read": 203839907,
+      "cache_write": 6296513,
+      "cache_write_1h": 6296513,
+      "cache_write_5m": 0
+    },
+    "subagents": {
+      "input": 1194,
+      "output": 921244,
+      "cache_read": 24995081,
+      "cache_write": 6090536,
+      "cache_write_1h": 0,
+      "cache_write_5m": 6090536
+    }
+  },
+  "requests_by_model": {
+    "claude-haiku-5-5": 7,
+    "claude-opus-5-6": 1742,
+    "claude-sonnet-5-6": 89
+  },
+  "subagents": {
+    "general-purpose": {
+      "runs": 4,
+      "requests": 33,
+      "tokens": {
+        "input": 68,
+        "output": 25163,
+        "cache_read": 1705385,
+        "cache_write": 205558,
+        "cache_write_1h": 0,
+        "cache_write_5m": 205558
+      }
+    },
+    "reviewer": {
+      "runs": 71,
+      "requests": 525,
+      "tokens": {
+        "input": 1112,
+        "output": 884500,
+        "cache_read": 22990210,
+        "cache_write": 5775797,
+        "cache_write_1h": 0,
+        "cache_write_5m": 5775797
+      }
+    },
+    "web-fetch": {
+      "runs": 1,
+      "requests": 7,
+      "tokens": {
+        "input": 14,
+        "output": 11581,
+        "cache_read": 299486,
+        "cache_write": 109181,
+        "cache_write_1h": 0,
+        "cache_write_5m": 109181
+      }
+    }
+  },
+  "tool_output": {
+    "main": {
+      "by_tool": {
+        "Agent": {
+          "calls": 76,
+          "chars": 84548
+        },
+        "AskUserQuestion": {
+          "calls": 8,
+          "chars": 4222
+        },
+        "Bash": {
+          "calls": 1239,
+          "chars": 5959521
+        },
+        "Edit": {
+          "calls": 4,
+          "chars": 409
+        },
+        "PowerShell": {
+          "calls": 26,
+          "chars": 90080
+        },
+        "Read": {
+          "calls": 8,
+          "chars": 8996
+        },
+        "SendMessage": {
+          "calls": 29,
+          "chars": 4727
+        },
+        "Skill": {
+          "calls": 44,
+          "chars": 1680
+        },
+        "TaskStop": {
+          "calls": 28,
+          "chars": 22637
+        },
+        "ToolSearch": {
+          "calls": 41,
+          "chars": 0
+        },
+        "Write": {
+          "calls": 27,
+          "chars": 4139
+        },
+        "other": {
+          "calls": 3,
+          "chars": 5255
+        }
+      },
+      "shell_families": {
+        "check": {
+          "calls": 240,
+          "chars": 391628
+        },
+        "git": {
+          "calls": 91,
+          "chars": 254130
+        },
+        "read": {
+          "calls": 382,
+          "chars": 3588019
+        },
+        "rest": {
+          "calls": 41,
+          "chars": 194622
+        },
+        "unclear": {
+          "calls": 511,
+          "chars": 1621202
+        }
+      },
+      "unknown_size": 42
+    },
+    "all": {
+      "by_tool": {
+        "Agent": {
+          "calls": 76,
+          "chars": 84548
+        },
+        "AskUserQuestion": {
+          "calls": 8,
+          "chars": 4222
+        },
+        "Bash": {
+          "calls": 2081,
+          "chars": 13668963
+        },
+        "Edit": {
+          "calls": 4,
+          "chars": 409
+        },
+        "Grep": {
+          "calls": 5,
+          "chars": 25764
+        },
+        "PowerShell": {
+          "calls": 26,
+          "chars": 90080
+        },
+        "Read": {
+          "calls": 19,
+          "chars": 195372
+        },
+        "SendMessage": {
+          "calls": 29,
+          "chars": 4727
+        },
+        "Skill": {
+          "calls": 44,
+          "chars": 1680
+        },
+        "TaskStop": {
+          "calls": 28,
+          "chars": 22637
+        },
+        "ToolSearch": {
+          "calls": 41,
+          "chars": 0
+        },
+        "WebFetch": {
+          "calls": 6,
+          "chars": 257010
+        },
+        "Write": {
+          "calls": 27,
+          "chars": 4139
+        },
+        "other": {
+          "calls": 106,
+          "chars": 11538
+        }
+      },
+      "shell_families": {
+        "check": {
+          "calls": 286,
+          "chars": 530379
+        },
+        "git": {
+          "calls": 290,
+          "chars": 2714018
+        },
+        "read": {
+          "calls": 789,
+          "chars": 7996365
+        },
+        "rest": {
+          "calls": 53,
+          "chars": 246628
+        },
+        "unclear": {
+          "calls": 689,
+          "chars": 2271653
+        }
+      },
+      "unknown_size": 42
+    }
+  },
+  "figures": {
+    "context_per_request": {
+      "value": 165074,
+      "n": 1273,
+      "kind": "measured"
+    },
+    "first_request_context_median": {
+      "value": 60112,
+      "n": 34,
+      "kind": "measured"
+    },
+    "requests_above_150k_share": {
+      "value": 0.6167,
+      "n": 1273,
+      "kind": "measured"
+    },
+    "input_above_150k_share": {
+      "value": 0.7648,
+      "n": 1273,
+      "kind": "measured"
+    },
+    "sessions_above_150k": {
+      "value": 28,
+      "n": 34,
+      "kind": "measured"
+    },
+    "compactions": {
+      "value": 3,
+      "n": 34,
+      "kind": "measured"
+    },
+    "active_ms": {
+      "value": 119472004,
+      "n": 219,
+      "kind": "measured"
+    },
+    "check_output_share_main": {
+      "value": 0.0633,
+      "n": 1533,
+      "kind": "heuristic"
+    },
+    "check_output_share_of_shell_main": {
+      "value": 0.0647,
+      "n": 1265,
+      "kind": "heuristic"
+    },
+    "check_output_share_ceiling_main": {
+      "value": 0.3254,
+      "n": 1533,
+      "kind": "heuristic"
+    },
+    "largest_tenth_of_shell_calls_share_main": {
+      "value": 0.4096,
+      "n": 1265,
+      "kind": "measured"
+    },
+    "shell_calls_above_10k_chars_main": {
+      "value": 231,
+      "n": 1265,
+      "kind": "measured"
+    },
+    "repeated_commands_main": {
+      "value": 3,
+      "n": 1265,
+      "kind": "measured"
+    },
+    "repeated_commands_without_edit_main": {
+      "value": 3,
+      "n": 1265,
+      "kind": "heuristic"
+    },
+    "repeated_reads_main": {
+      "value": 0,
+      "n": 8,
+      "kind": "measured"
+    },
+    "overlapping_reads_main": {
+      "value": 0,
+      "n": 8,
+      "kind": "heuristic"
+    },
+    "check_output_share_all": {
+      "value": 0.0369,
+      "n": 2500,
+      "kind": "heuristic"
+    },
+    "check_output_share_of_shell_all": {
+      "value": 0.0385,
+      "n": 2107,
+      "kind": "heuristic"
+    },
+    "check_output_share_ceiling_all": {
+      "value": 0.195,
+      "n": 2500,
+      "kind": "heuristic"
+    },
+    "largest_tenth_of_shell_calls_share_all": {
+      "value": 0.339,
+      "n": 2107,
+      "kind": "measured"
+    },
+    "shell_calls_above_10k_chars_all": {
+      "value": 573,
+      "n": 2107,
+      "kind": "measured"
+    },
+    "repeated_commands_all": {
+      "value": 3,
+      "n": 2107,
+      "kind": "measured"
+    },
+    "repeated_commands_without_edit_all": {
+      "value": 3,
+      "n": 2107,
+      "kind": "heuristic"
+    },
+    "repeated_reads_all": {
+      "value": 0,
+      "n": 19,
+      "kind": "measured"
+    },
+    "overlapping_reads_all": {
+      "value": 0,
+      "n": 19,
+      "kind": "heuristic"
+    },
+    "loops_all": {
+      "value": 0,
+      "n": 2500,
+      "kind": "heuristic"
+    },
+    "loop_calls_not_judged_all": {
+      "value": 48,
+      "n": 2500,
+      "kind": "measured"
+    },
+    "loop_tokens_share_all": {
+      "value": 0.0,
+      "n": 1838,
+      "kind": "heuristic"
+    },
+    "closures": {
+      "value": 32,
+      "n": 32,
+      "kind": "measured"
+    },
+    "reviewer_runs_per_closure": {
+      "value": 2.2188,
+      "n": 32,
+      "kind": "heuristic"
+    },
+    "reviewer_share_of_subagent_cache_write": {
+      "value": 0.9483,
+      "n": 565,
+      "kind": "measured"
+    }
+  }
+}

@@ -19,6 +19,8 @@ jobs:
         python: ["3.11", "3.13"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # scripts/dev/test_v2_e2e.py takes the 1.9.0 engine from the history
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
