@@ -116,6 +116,6 @@ historical behavior, level `full` (a checklist at every closure), and add to the
 ## Hook did not run
 
 The next turn still shows the task line not struck in `crew/CLAUDE_BATCH.md` (hook off,
-or `HISTORY.md` committed before it ran): replace `` `slug.md` `` with `` ~~`slug.md`~~ ``,
+`HISTORY.md` ignored by Git, or committed before it ran): replace `` `slug.md` `` with `` ~~`slug.md`~~ ``,
 never delete the line, or its batch is never purged. Remote claim still held:
 `python "$HOOK" claims release <slug>.md --done`; offline → it expires after 8 h.
