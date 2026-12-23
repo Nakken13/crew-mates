@@ -64,9 +64,11 @@ def tables():
         "CREATE INDEX telemetry_tool_at ON telemetry_tool(at)",
     ], [
         # NULL: imported before this migration, or without object. changes: see `commands`, commands only.
-        # cwd_hash: folder it starts from, commands only. suite: the full test suite run by a command. before_hash, after_hash: text replaced and written by an edit
+        # folder_hash: where a command runs. suite: the full test suite run by a command. before_hash, after_hash: text replaced and written by an edit
         "ALTER TABLE telemetry_tool ADD COLUMN changes INTEGER",
-        *(f"ALTER TABLE telemetry_tool ADD COLUMN {name} TEXT" for name in ("suite", "before_hash", "after_hash", "cwd_hash")),
+        *(f"ALTER TABLE telemetry_tool ADD COLUMN {name} TEXT" for name in ("suite", "before_hash", "after_hash", "folder_hash")),
+        # wrote: 1 when Claude Code saw a command change files
+        "ALTER TABLE telemetry_tool ADD COLUMN wrote INTEGER",
         # agent: NULL for the main conversation, and for an event imported before this migration
         "ALTER TABLE telemetry_event ADD COLUMN agent TEXT",
     ]], {"telemetry_request": "at", "telemetry_tool": "at", "telemetry_event": "at"})
@@ -176,25 +178,30 @@ class _Chunk:
             return
         command, target = data.get("command"), data.get("file_path") or data.get("notebook_path")
         is_command = tool in SHELLS and isinstance(command, str)
-        changes = suite = None
-        if is_command:
-            changes, suite = commands.changes(command), commands.suite(command, cwd if isinstance(cwd, str) else "")
-        before, after = (data.get(key) for key in {"Edit": ("old_string", "new_string"), "Write": ("", "content")}.get(tool, ("", "")))
+        family = changes = suite = folder = None
+        start, limit = _count(data.get("offset")), _count(data.get("limit"))
+        pages = re.fullmatch(r"(\d{1,6})(?:-(\d{1,6}))?", str(data.get("pages")))  # of a PDF: also a range
+        if pages:
+            start = int(pages[1])
+            limit = max(1, int(pages[2] or start) - start + 1)
+        before = data.get("old_string") if tool == "Edit" else None
+        after = data.get({"Edit": "new_string", "Write": "content"}.get(tool))
         if tool in AGENTS or is_command:  # the description is free text that changes from one call to the next
             data = {k: v for k, v in data.items() if k != "description"}
         if is_command:
             data["command"] = " ".join(command.split())
+            family, changes, suite, folder = commands.read(command, cwd if isinstance(cwd, str) else "")
         self.tools.append((
-            tool_id, self.project, session, self.agent, mid, at, tool, commands.family(command) if is_command else None,
+            tool_id, self.project, session, self.agent, mid, at, tool, family,
             _hash(self.salt, json.dumps(data, sort_keys=True)),
             _hash(self.salt, os.path.normcase(os.path.normpath(target))) if isinstance(target, str) else None,
-            _count(data.get("offset")), _count(data.get("limit")), changes,
-            *(_hash(self.salt, text) if isinstance(text, str) else None for text in (suite, before, after, cwd if is_command else None))))
+            start, limit, changes,
+            *(_hash(self.salt, text) if isinstance(text, str) else None for text in (suite, before, after, folder))))
 
     def _results(self, line):
         content = _dict(line.get("message")).get("content")
         diff = _dict(_dict(line.get("toolUseResult")).get("bashEditDiff"))
-        wrote = commands.WRITES if any(diff.get(key) for key in _DIFF_KEYS) else commands.READS
+        wrote = int(any(diff.get(key) for key in _DIFF_KEYS))
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_result" and _name(block.get("tool_use_id")):
                 text = _text_of(block.get("content"))
@@ -223,18 +230,15 @@ class _Chunk:
             + ", ".join(f" {c} = coalesce(max({c}, excluded.{c}), {c}, excluded.{c})" for c in ("cache_write_1h", "cache_write_5m")),
             self.requests)
         db.executemany("INSERT INTO telemetry_tool(id, project, session, agent, request, at, tool, family, input_hash, target_hash,"
-                       " range_start, range_limit, changes, suite, before_hash, after_hash, cwd_hash)"
+                       " range_start, range_limit, changes, suite, before_hash, after_hash, folder_hash)"
                        " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
-                       # Only the reading of a command and the figures added since change from one format to the next
-                       " ON CONFLICT(id) DO UPDATE SET family = excluded.family, input_hash = excluded.input_hash, suite = excluded.suite,"
-                       # A result already read may have told of a change; NULL when it is not a command
-                       " changes = max(excluded.changes, coalesce(changes, 0)), cwd_hash = excluded.cwd_hash,"
-                       " before_hash = excluded.before_hash, after_hash = excluded.after_hash", self.tools)
-        db.executemany("UPDATE telemetry_tool SET output_chars = ?, error = ?, output_hash = CASE tool WHEN 'Read' THEN ? END,"
-                       " changes = max(changes, ?) WHERE id = ?",
+                       # What is read from the input may change from one format to the next
+                       " ON CONFLICT(id) DO UPDATE SET " + ", ".join(f"{c} = excluded.{c}" for c in (
+                           "family", "input_hash", "range_start", "range_limit", "changes", "suite", "before_hash", "after_hash", "folder_hash")), self.tools)
+        db.executemany("UPDATE telemetry_tool SET output_chars = ?, error = ?, output_hash = CASE tool WHEN 'Read' THEN ? END, wrote = ? WHERE id = ?",
                        self.results)
         db.executemany("INSERT INTO telemetry_event(kind, at, duration_ms, project, session, agent) VALUES (?,?,?,?,?,?)"
-                       " ON CONFLICT DO UPDATE SET agent = excluded.agent", self.events)
+                       " ON CONFLICT DO UPDATE SET agent = CASE WHEN excluded.agent IS NOT NULL THEN agent END", self.events)
         return {"requests": count("request") - before[0], "tools": count("tool") - before[1], "events": count("event") - before[2]}
 
 
@@ -555,7 +559,7 @@ LONG_CONTEXT = 150_000
 BIG_OUTPUT = 10_000
 WRITERS = ("Edit", "MultiEdit", "NotebookEdit", "Write")
 # Any other name may be that of a private tool, agent or model: counted under `mcp` or `other`.
-_KNOWN_TOOLS = {*SHELLS, *WRITERS, "Agent", "AskUserQuestion", "Glob", "Grep", "LSP", "Monitor", "Read", "SendMessage", "Skill", "Task",
+_KNOWN_TOOLS = {*SHELLS, *WRITERS, *AGENTS, "AskUserQuestion", "Glob", "Grep", "LSP", "Monitor", "Read", "SendMessage", "Skill",
                 "TaskStop", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow"}
 _KNOWN_AGENTS = {"Explore", "Plan", "claude", "claude-code-guide", "fork", "general-purpose", "statusline-setup", "web-fetch", "architect", "ceo",
                  "comms", "designer", "manager", "reviewer", "seo", "social"}
@@ -603,7 +607,8 @@ def _token_sums(requests):
 
 def _repeats(tools):
     """Calls already made by the same conversation in the same session: commands (all, and those without
-    a file edited in between) and reads of a file not edited since (same range, overlapping range)."""
+    a file edited in between) and reads of a file not edited since (same range, overlapping range).
+    Kept as it is for comparison with the first snapshots; `loops` has stricter rules on what a change is."""
     found = collections.Counter()
     last_edit, edited, commands, reads = {}, {}, {}, collections.defaultdict(list)
     for n, call in enumerate(tools):  # in time order
@@ -718,18 +723,19 @@ def _versions(files, sessions):
 _Request = collections.namedtuple("_Request", ("session", "agent", "agent_type", "at", "model", *TOKENS, "id"))
 _Call = collections.namedtuple(
     "_Call", "session agent at tool family input_hash target_hash range_start range_limit output_chars output_hash error"
-             " request changes suite before_hash after_hash cwd_hash")
+             " request changes suite before_hash after_hash folder_hash wrote")
+_Event = collections.namedtuple("_Event", "kind at duration_ms session agent")
 
 
 def load(root, after=None, before=None):
-    """(requests, tool calls, [(kind, at, duration_ms, session, agent)], [(name, version)] of the files, number of unavailable files)
+    """(requests, tool calls, events, [(name, version)] of the files, number of unavailable files)
     of a period, in time order. Raises OSError when the store cannot tell."""
     with _reader(root) as (st, rows, project):
         where = "WHERE project = ? AND at >= ? AND at < ?"
         params = (project, after if after is not None else 0, before if before is not None else 1e12)
-        requests, tools = ([kind(*r) for r in rows(f"SELECT {', '.join(kind._fields)} FROM {table} {where} ORDER BY at, id", params)]
-                           for kind, table in ((_Request, "telemetry_request"), (_Call, "telemetry_tool")))
-        events = rows(f"SELECT kind, at, duration_ms, session, agent FROM telemetry_event {where} ORDER BY at", params)
+        requests, tools, events = ([kind(*r) for r in rows(f"SELECT {', '.join(kind._fields)} FROM {table} {where} ORDER BY at, {key}", params)]
+                                   for kind, table, key in ((_Request, "telemetry_request", "id"), (_Call, "telemetry_tool", "id"),
+                                                            (_Event, "telemetry_event", "kind")))
         files = rows("SELECT name, version FROM telemetry_file WHERE project = ? AND available", (project,))
         return requests, tools, events, files, len(_unavailable(st, project))
 
@@ -747,7 +753,7 @@ def _measure(root, after, before, unreadable):
     models = collections.Counter(r.model if _MODEL_RE.fullmatch(r.model) else "other" for r in requests)
     main_tools = [call for call in tools if call.agent is None]
     output = {"main": _tool_output(main_tools), "all": _tool_output(tools)}
-    turns = [ms for kind, _, ms, *_ in events if kind == "turn"]
+    turns = [event.duration_ms for event in events if event.kind == "turn"]
     from crewlib import loops  # it reads the rows of this module
     looped = loops.detect(requests, tools, events)["total"]
 
@@ -773,7 +779,7 @@ def _measure(root, after, before, unreadable):
         "tool_output": output,
         "figures": {
             **_context_figures(main),
-            "compactions": _figure(sum(kind == "compaction" for kind, *_ in events), len(sessions)),
+            "compactions": _figure(sum(event.kind == "compaction" for event in events), len(sessions)),
             "active_ms": _figure(sum(turns), len(turns)),
             **_tool_figures(main_tools, output["main"], "main"),
             **_tool_figures(tools, output["all"], "all"),

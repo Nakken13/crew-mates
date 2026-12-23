@@ -517,7 +517,7 @@ def report(root, scope, name=None):
     if name and not chosen:
         return {"ok": False, "error": f"no recorded work on task {name!r}"}
     after = events._now() - WEEK_DAYS * store.DAY_SEC if scope == "week" else 0
-    usage = requests, calls, [(at, ms, session) for kind, at, ms, session, _ in moments if kind == "turn"]
+    usage = requests, calls, [(m.at, m.duration_ms, m.session) for m in moments if m.kind == "turn"]
     view, title, *used = _task_view(root, spans, usage, chosen, after) if spans else _session_view(usage, scope, after)
     period = {"week": f"last {WEEK_DAYS} days", "all": f"since {datetime.date.fromtimestamp(requests[0].at)}",
               "task": f"task {_cut(chosen, 50)}" if chosen else "latest session"}[scope]

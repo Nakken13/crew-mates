@@ -4,7 +4,7 @@
 Rules, all within one session, from the rows collected by `telemetry`:
 - failing_command: the same command fails 3 times in one conversation;
 - repeated_read: the same range of a file, with the same content, is read 3 times in one conversation;
-- restored_edit: an edit is undone or done again twice (x → y, y → x, x → y);
+- restored_edit: an edit is undone twice (x → y, y → x, x → y, y → x); once is how one checks that a test can fail;
 - full_suite: the same full test suite runs 3 times with the same outcome (a command that may also edit files is not judged);
 - repeated_agent: the same subagent is asked the same thing twice.
 A change in between starts the count again: a file, the branch, the environment, the outcome, and for a read a compaction.
@@ -20,8 +20,8 @@ import pathlib
 import crewlib
 from crewlib import commands, telemetry
 
-# Calls needed; for `restored_edit`, restorations
-RULES = {"failing_command": 3, "repeated_read": 3, "restored_edit": 2, "full_suite": 3, "repeated_agent": 2}
+# Calls needed; for `restored_edit`, those that go back to an earlier text
+RULES = {"failing_command": 3, "repeated_read": 3, "restored_edit": 3, "full_suite": 3, "repeated_agent": 2}
 POLLING_CALLS = 3
 POLLING = {"curl", "docker compose", "docker logs", "docker ps", "gh pr", "gh run", "git fetch", "git status", "ls", "sleep", "tail"}
 OTHER_CHECKOUT = ("EnterWorktree", "ExitWorktree")
@@ -29,138 +29,135 @@ MAX_LARGEST = 10
 TRIGGER = {"share": 0.03, "sessions": 50, "projects": 2}  # of the parked task v2-live-loop-warnings
 
 _figure = telemetry._figure
+_Series = collections.namedtuple("_Series", "rule outcome calls")
 
 
 class _Finder:
-    """Reads the calls in time order. A series is the calls of one signature since the last change."""
+    """Reads the calls in time order. A series is the calls of one signature since the last change, by their number."""
 
     def __init__(self):
         self.series, self.found = {}, []
-        self.changed, self.moved, self.compacted, self.edited = {}, {}, {}, {}  # number of the last such call
+        # Number of the last call that did so: by session, or (session, agent), or (session, file)
+        self.changed, self.moved, self.compacted, self.edited = (collections.defaultdict(lambda: -1) for _ in range(4))
         self.edits, self.content = {}, {}
         self.not_judged = collections.Counter()
 
-    def _add(self, n, rule, call, key, since, outcome=None):
+    def _add(self, n, rule, session, key, since, outcome=None):
         """Add a call to its series, or start another one if something changed after call number `since`."""
-        key = (rule, call.session, *key)
-        last = self.series.get(key)
-        if last is None or since > last["n"] or outcome != last["outcome"]:
-            last = self.series[key] = {"rule": rule, "outcome": outcome, "calls": []}
+        last = self.series.get((rule, session, *key))
+        if last is None or since > last.calls[-1] or outcome != last.outcome:
+            last = self.series[(rule, session, *key)] = _Series(rule, outcome, [])
             self.found.append(last)
-        last["n"] = n
-        last["calls"].append(call)
+        last.calls.append(n)
 
     def call(self, n, call):
         session = call.session
-        changed = max(self.changed.get(session, -1), self.moved.get(session, -1))
         if call.tool in telemetry.SHELLS:
-            self._command(n, call, changed)
+            self._command(n, call)
         elif call.tool == "Read" and call.target_hash and call.output_hash and not call.error:
-            since = max(self.moved.get(session, -1), self.edited.get((session, call.target_hash), -1), self.compacted.get((session, call.agent), -1))
-            self._add(n, "repeated_read", call, (call.agent, call.input_hash, call.output_hash), since)
+            since = max(self.moved[session], self.edited[session, call.target_hash], self.compacted[session, call.agent])
+            text = (call.target_hash, call.range_start or 1, call.range_limit, call.output_hash)
+            self._add(n, "repeated_read", session, (call.agent, *text), since)
         elif call.tool in telemetry.AGENTS:
             # An agent that failed is rightly called again
-            self._add(n, "repeated_agent", call, (call.input_hash,), n if call.error else changed, bool(call.error))
+            self._add(n, "repeated_agent", session, (call.input_hash,), n if call.error else self.changed[session], bool(call.error))
         elif call.tool in telemetry.WRITERS and not call.error:
             self._edit(n, call)
             self.changed[session] = self.edited[session, call.target_hash] = n
         elif call.tool in OTHER_CHECKOUT:
-            self.moved[session] = n
+            self.changed[session] = self.moved[session] = n
         elif call.tool.startswith("mcp__"):  # nothing tells whether it writes
             self.changed[session] = n
 
-    def _command(self, n, call, changed):
-        same = (call.agent, call.cwd_hash, call.input_hash)
+    def _command(self, n, call):
+        session, since, failed = call.session, self.changed[call.session], bool(call.error)
+        changes = commands.WRITES if call.changes is None else max(call.changes, call.wrote or 0)
+        same = (call.agent, call.folder_hash, call.input_hash)
         if call.family in POLLING:
-            self._add(n, "polling", call, same, changed)
+            self._add(n, "polling", session, same, since)
         else:  # a success ends the series of failures
-            self._add(n, "failing_command", call, same, changed, bool(call.error))
-        if call.suite and call.changes == commands.READS:  # else it may edit files, then test them
-            self._add(n, "full_suite", call, (call.suite,), changed, bool(call.error))
+            self._add(n, "failing_command", session, same, since, failed)
+        if call.suite and changes == commands.READS:  # else it may edit files, then test them
+            self._add(n, "full_suite", session, (call.suite,), since, failed)
         elif call.suite or call.changes is None:
             self.not_judged["full_suite"] += 1
         self.not_judged["failing_command"] += call.changes is None
         # Recorded after its own series: a script that fails again is not explained by its own writes
-        if call.changes == commands.MOVES:
-            self.moved[call.session] = n
-        elif call.changes != commands.READS:
-            self.changed[call.session] = n
+        if changes != commands.READS:
+            self.changed[session] = n
+        if changes == commands.MOVES:
+            self.moved[session] = n
 
     def _edit(self, n, call):
-        file, moved = (call.session, call.target_hash), self.moved.get(call.session, -1)
-        before, after = call.before_hash, call.after_hash
+        file, before, after = (call.session, call.target_hash), call.before_hash, call.after_hash
         if call.tool == "Write":  # replaces the whole file, whose former content is known if it was written so too
             before = self.content.get(file)
         self.content[file] = after if call.tool == "Write" else None
-        if after is None and call.tool in ("Edit", "Write"):  # the other tools are not followed
-            self.not_judged["restored_edit"] += 1
-        elif None not in (before, after) and before != after:
-            pair = (*file, *sorted((before, after)))
+        if after is None:
+            self.not_judged["restored_edit"] += call.tool in ("Edit", "Write")  # the other tools are not followed
+        elif before is not None and before != after:
+            pair, moved = (*file, *sorted((before, after))), self.moved[call.session]
             last, written = self.edits.get(pair, (-1, None))
             if last > moved and written == before:  # not the same change made in another place
-                self._add(n, "restored_edit", call, pair[1:], moved)
+                self._add(n, "restored_edit", call.session, pair[1:], moved)
             self.edits[pair] = n, after
 
 
 def _repeats(series):
-    """The calls that brought nothing new."""
-    return series["calls"] if series["rule"] == "restored_edit" else series["calls"][1:]
+    """Numbers of the calls that brought nothing new."""
+    return series.calls if series.rule == "restored_edit" else series.calls[1:]
 
 
 def _distinct(found):
     """Number of loops, those whose repeats were all counted by another rule left out."""
     seen, count = set(), 0
-    for series in sorted(found, key=lambda s: -len(s["calls"])):
-        repeats = set(map(id, _repeats(series)))
-        count += not repeats <= seen
-        seen |= repeats
+    for series in sorted(found, key=lambda s: -len(s.calls)):
+        count += not seen.issuperset(_repeats(series))
+        seen.update(_repeats(series))
     return count
-
-
-def _tokens(repeats, requests, calls_of):
-    """Tokens of the requests that made these calls, each request being divided between its calls."""
-    found = {id(call): call for call in repeats if call.request in requests}.values()
-    return _figure(round(sum(requests[call.request] / calls_of[call.request] for call in found)), len(found), "heuristic") if repeats else \
-        {"value": 0, "n": 0, "kind": "heuristic"}
 
 
 def detect(requests, calls, moments):
     """Loops among the rows given by `telemetry.load`."""
     finder = _Finder()
-    compactions = [(at, (session, agent)) for kind, at, _, session, agent in moments if kind == "compaction"]
+    compactions = collections.deque(m for m in moments if m.kind == "compaction")
     for n, call in enumerate(calls):
-        while compactions and compactions[0][0] <= call.at:
-            finder.compacted[compactions.pop(0)[1]] = n - 0.5
+        while compactions and compactions[0].at <= call.at:
+            done = compactions.popleft()
+            finder.compacted[done.session, done.agent] = n
         finder.call(n, call)
     size = {r.id: telemetry._context(r) + r.output for r in requests}
     calls_of = collections.Counter(call.request for call in calls)
 
     def describe(found):
-        repeats = [call for series in found for call in _repeats(series)]
+        """The tokens of a request are divided between its calls."""
+        repeats = [calls[n] for n in {n for series in found for n in _repeats(series)}]
+        paid = [size[call.request] / calls_of[call.request] for call in repeats if call.request in size]
         return {"loops": len(found), "calls": len(repeats), "sessions": len({call.session for call in repeats}),
-                "tokens": _tokens(repeats, size, calls_of)}
+                "tokens": {"value": round(sum(paid)), "n": len(paid), "kind": "heuristic"}}
 
-    loops = {rule: [s for s in finder.found if s["rule"] == rule and len(s["calls"]) >= needed
-                    and (rule != "failing_command" or s["outcome"])] for rule, needed in RULES.items()}
-    rules, shells = {}, sum(call.tool in telemetry.SHELLS for call in calls)
+    loops = {rule: [s for s in finder.found if s.rule == rule and len(s.calls) >= needed and (rule != "failing_command" or s.outcome)]
+             for rule, needed in RULES.items()}
+    shells = sum(call.tool in telemetry.SHELLS for call in calls)
+    could_judge = {"failing_command": shells, "full_suite": shells, "restored_edit": sum(c.tool in ("Edit", "Write") and not c.error for c in calls)}
+    rules = {}
     for rule, needed in RULES.items():
         skipped = finder.not_judged[rule]
-        judged = {"restored_edit": sum(c.tool in telemetry.WRITERS and not c.error for c in calls),
-                  "failing_command": shells, "full_suite": shells}.get(rule, 0) - skipped
-        rules[rule] = {"state": "ok" if not skipped else "partial" if judged else "unavailable", "needed": needed, "not_judged": skipped,
-                       **describe(loops[rule])}
-    everything = [s for found in loops.values() for s in found]
-    total, whole = describe(everything), sum(size.values())
-    total["calls"] = len({id(call) for s in everything for call in _repeats(s)})
+        state = "ok" if not skipped else "partial" if could_judge[rule] > skipped else "unavailable"
+        rules[rule] = {"state": state, "needed": needed, "not_judged": skipped, **describe(loops[rule])}
+    everything = [series for found in loops.values() for series in found]
+    total = describe(everything)
     total["loops"] = _figure(_distinct(everything), len(calls), "heuristic")
     total["not_judged"] = _figure(max(finder.not_judged.values(), default=0), len(calls))
-    total["share"] = _figure(total["tokens"]["value"] / whole if whole else None, len(size), "heuristic")
-    largest = sorted(everything, key=lambda s: -_tokens(_repeats(s), size, calls_of)["value"])[:MAX_LARGEST]
-    return {"rules": rules, "total": total,
-            "polling": describe([s for s in finder.found if s["rule"] == "polling" and len(s["calls"]) >= POLLING_CALLS]),
-            "largest": [{"rule": s["rule"], "session": s["calls"][0].session, "agent": s["calls"][0].agent, "family": s["calls"][0].family,
-                         "calls": len(s["calls"]), "first": telemetry._iso(s["calls"][0].at), "last": telemetry._iso(s["calls"][-1].at),
-                         "tokens": _tokens(_repeats(s), size, calls_of)["value"]} for s in largest]}
+    total["share"] = telemetry._share(total["tokens"]["value"], sum(size.values()), len(size), "heuristic")
+    largest = []
+    for series in everything:
+        first, last = calls[series.calls[0]], calls[series.calls[-1]]
+        largest.append({"rule": series.rule, "session": first.session, "agent": first.agent, "family": first.family, "calls": len(series.calls),
+                        "first": telemetry._iso(first.at), "last": telemetry._iso(last.at), "tokens": describe([series])["tokens"]["value"]})
+    largest.sort(key=lambda entry: -entry["tokens"])
+    return {"rules": rules, "total": total, "largest": largest[:MAX_LARGEST],
+            "polling": describe([s for s in finder.found if s.rule == "polling" and len(s.calls) >= POLLING_CALLS])}
 
 
 def report(root, since=None):

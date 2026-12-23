@@ -14,7 +14,7 @@ sys.path.insert(0, str(BENCH))
 import run  # noqa: E402
 import sanitize  # noqa: E402
 import traces  # noqa: E402
-from crewlib import telemetry  # noqa: E402
+from crewlib import commands, telemetry  # noqa: E402
 
 CATEGORIES = {"docs-update", "simple-fix", "frontend-component", "multi-file-refactor", "backend-feature", "algorithm-change",
               "database-migration", "cross-stack-feature", "design-heavy-screen", "multi-session-work", "investigation"}
@@ -343,7 +343,7 @@ def test_a_tool_name_or_a_result_is_not_taken_for_the_structure(block):
 def test_a_command_keeps_its_family(command):
     line = _one({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": command}}]}})
     kept = line["message"]["content"][0]["input"]["command"]
-    assert len(kept) == len(command) and telemetry._family(kept) == telemetry._family(command)
+    assert len(kept) == len(command) and commands.family(kept) == commands.family(command)
 
 
 def test_short_keys_stay_distinct():

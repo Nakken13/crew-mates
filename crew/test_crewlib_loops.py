@@ -73,7 +73,7 @@ def _found(out):
 LOOPS = {
     "failing_command": [FAIL, read(), FAIL, bash("git log"), FAIL],
     "repeated_read": [read(offset=5, limit=9), bash("git log"), read(offset=5, limit=9), read(offset=5, limit=9)],
-    "restored_edit": [edit("x", "y"), edit("y", "x"), bash("python run.py"), edit("x", "y")],
+    "restored_edit": [edit("x", "y"), edit("y", "x"), bash("python run.py"), edit("x", "y"), edit("y", "x")],
     "full_suite": [bash("pytest -q"), bash("pytest | tail -5"), read(), bash("python -m pytest")],
     "repeated_agent": [agent(), agent()],
 }
@@ -101,13 +101,15 @@ JUSTIFIED = {
         [edit("x", "y"), edit("y", "x"), edit("v", "w"), edit("w", "v")],  # breaks two places in turn to check a test
         [edit("x", "y"), edit("x", "y"), edit("y", "x"), edit("y", "x")],  # one undo of a change made in two places
         [edit("x", "y"), edit("x", "y"), edit("x", "y")],  # the same change in several places
-        [edit("x", "y"), edit("y", "x"), bash("git checkout main"), edit("x", "y")],
-        [edit("x", "y"), edit("y", "x"), edit("x", "y", error=True)],
-        [edit("x", "y"), edit("y", "x"), edit("x", "y", file="b.py")]],
+        [edit("x", "y"), edit("y", "x"), bash("pytest a.py", True), edit("x", "y")],  # taken out once to see the test fail
+        [edit("x", "y"), edit("y", "x"), bash("git checkout main"), edit("x", "y"), edit("y", "x")],
+        [edit("x", "y"), edit("y", "x"), edit("x", "y"), edit("y", "x", error=True)],
+        [edit("x", "y"), edit("y", "x"), edit("x", "y"), edit("y", "x", file="b.py")]],
     "full_suite": [
         [bash("pytest"), edit("x", "y"), bash("pytest"), bash("pytest")],
         [bash("pytest", True), bash("pytest"), bash("pytest", True)],
         [bash(f"python - <<'E'\nedit({n})\nE\npytest") for n in range(4)],  # each one edits a file, then runs the suite
+        [bash(f"npx vitest run --shard={n}/3") for n in (1, 2, 3)],
         [bash("cd a && pytest"), bash("cd b && pytest"), bash("cd c && pytest")]],
     "repeated_agent": [
         [agent(), edit("x", "y"), agent()],
@@ -128,13 +130,18 @@ def test_a_justified_retry_is_not_a_loop(project, rule, steps):
     assert _found(_run()) == {}
 
 
+def test_a_file_has_several_spellings(project):
+    _write(project, [read("A:/p/a.py"), read("A:/p/./a.py"), read("A:/p/a.py", offset=1)])
+    assert _found(_run()) == {"repeated_read": 1}
+
+
 def test_a_failed_edit_changes_nothing(project):
     _write(project, [FAIL, edit("x", "y", error=True), FAIL, FAIL])
     assert _found(_run()) == {"failing_command": 1}
 
 
 def test_a_file_written_whole_back_and_forth(project):
-    _write(project, [write("x"), write("y"), write("x"), write("y")])
+    _write(project, [write("x"), write("y")] * 2 + [write("x")])
     assert _found(_run()) == {"restored_edit": 1}
 
 
@@ -219,9 +226,9 @@ def test_calls_of_an_older_import_are_not_judged(project):
     _write(project, LOOPS["restored_edit"] + LOOPS["repeated_read"])
     telemetry.cli(["import"])
     with store.open(telemetry.tables) as st:
-        st.write(lambda db: db.execute("UPDATE telemetry_tool SET changes = NULL, suite = NULL, before_hash = NULL, after_hash = NULL"))
+        st.write(lambda db: db.execute("UPDATE telemetry_tool SET changes = NULL, wrote = NULL, suite = NULL, before_hash = NULL, after_hash = NULL"))
     out = _run()
-    assert out["rules"]["restored_edit"]["state"] == "unavailable" and out["rules"]["restored_edit"]["not_judged"] == 3
+    assert out["rules"]["restored_edit"]["state"] == "unavailable" and out["rules"]["restored_edit"]["not_judged"] == 4
     assert out["rules"]["full_suite"]["state"] == "unavailable"
     assert _found(out) == {"repeated_read": 1}
 

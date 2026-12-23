@@ -3,10 +3,12 @@
 
 Used by `telemetry`, which stores these answers and never the command itself.
 """
+import collections
 import json
 import re
 
-_SEPARATOR_RE = re.compile(r"&&|\|\||[;|\n]")
+_SEPARATOR_RE = re.compile(r"(&&|\|\||[;|\n])")
+_ABSOLUTE_RE = re.compile(r"[\"']?(?:[/\\~$]|[A-Za-z]:)")
 _ASSIGNMENT_RE = re.compile(r"\w+=\S*")
 _SUBSHELL_RE = re.compile(r"^\s*(?:(?:\w+=)?\$?\(\s*)*")  # `(cd a`, `X=$(git status`
 _PREFIXES = {"sudo", "time", "env", "command", "npx", "bunx", "exec", "nohup", "do", "then", "else", "elif", "if", "while", "until", "!", "{"}
@@ -45,30 +47,22 @@ _READERS = {*"awk basename cat cut date diff dirname du echo find gh grep head j
             *(CHECKS - {"cargo fmt", "docker build"})}
 _MOVERS = {"pip", *(f"git {action}" for action in "am apply bisect checkout cherry-pick clean merge pull rebase reset restore stash switch".split()),
            *(f"{tool} {action}" for tool in _SCRIPT_RUNNERS for action in ("add", "ci", "install"))}
-_WRITING_RE = re.compile(r"\s(?:--fix|--write|--?delete|-exec|-execdir|--(?:snapshot-)?update|--update-snapshots?)\b|\b(?:ruff|prettier) format\b"
+_WRITING_RE = re.compile(r"\s(?:--fix|--write|--?delete|-exec|-execdir|--(?:snapshot-)?update|--update-snapshots?)\b"
                          r"|\w:(?:fix|format|update|write)\b")
 # Short options that write, for the programs that have them
-_WRITING_OPTIONS = {"sed": re.compile(r"-[a-zA-Z]{0,9}i.*|--in-place.*"), "prettier": re.compile("-w"), "jest": re.compile("-u"), "vitest": re.compile("-u")}
+_WRITING_OPTIONS = {"sed": re.compile(r"-[a-zA-Z]{0,9}i.*|--in-place.*"), "prettier": re.compile("-w"),
+                    **dict.fromkeys(("jest", "playwright", "vitest", *(f"{tool} test" for tool in _SCRIPT_RUNNERS)), re.compile("-u"))}
 _TARGETED = {"make", "gradle", "mvn"}  # what they do depends on the target
 _USUAL_TARGETS = {"_", "all", "assemble", "build", "check", "clean", "compile", "lint", "package", "test", "tests", "verify"}
 _REDIRECT_RE = re.compile(r">>?(?!&)\s*(?!/dev/null\b|\$null\b|NUL\b)[^\s>]", re.IGNORECASE)
 
 # Full test suites: a run without a file, a name or another filter
 _SUITES = {"pytest", "jest", "vitest", "playwright", "cargo test", "go test", "gradle", "mvn", *(f"{tool} test" for tool in _SCRIPT_RUNNERS)}
-_NOT_TARGETS = {".", "./...", "test", "verify", "check", "clean", "run"}  # `vitest run`, `mvn clean verify`
+# Words after the name of a runner that do not choose tests
+_NOT_FILTERS = {"vitest": {"run"}, "playwright": {"test"}, **dict.fromkeys(("gradle", "mvn"), {"check", "clean", "test", "verify"})}
 _FILTERS = set("""-k -m -t -g -h -run --lf --last-failed --sw --stepwise --ignore --ignore-glob --deselect --grep --filter --project --testNamePattern
 --testPathPattern --testPathPatterns --collect-only --co --help --version --list --lib --bin --bins --doc --example --examples --test --tests
---no-run -Dtest""".split())
-
-
-def family(command):
-    """Name of the first command that runs tests, a build or a linter (`pytest`): its output is what a digest would shorten.
-    Else of the first one that may do so (`python`, `other`), else of the first real command (`git status`)."""
-    plain = _plain(command)
-    if plain is None:
-        return "other"
-    names = [name for name in map(_part_family, _SEPARATOR_RE.split(plain)) if name]
-    return min(names, key=lambda n: 0 if n in CHECKS else 1 if n in UNCLEAR else 2, default="other")  # the first one of the best rank
+--no-run --shard -Dtest""".split())
 
 
 def _plain(command):
@@ -96,12 +90,15 @@ def _words(part):
     return words
 
 
-def _part_family(part):
+def _program(word):
+    return re.split(r"[/\\]", word.strip("\"'"))[-1].lower().removesuffix(".exe")
+
+
+def _name(words):
     """Name of one simple command, `other` when it is not a known one, None when it is only shell syntax or setup."""
-    words = _words(part)
     if not words or words[0] in _SETUP or words[0].startswith("#"):
         return None
-    program = re.split(r"[/\\]", words[0].strip("\"'"))[-1].lower().removesuffix(".exe")
+    program = _program(words[0])
     if program in ("python", "python3", "py") and len(words) > 2 and words[1] == "-m" and words[2] in _PROGRAMS:
         return words[2]
     if program not in _PROGRAMS:
@@ -115,78 +112,94 @@ def _part_family(part):
     return f"{program} {subs[0]}" if subs else program
 
 
-def _unwrapped(part):
-    """A simple command without the queue for heavy commands it may go through (`heavy.py CMD`, `crew_tools.py heavy run -- CMD`)."""
-    words = part.split()
+def _queued(words):
+    """The command given to the queue for heavy commands (`heavy.py CMD`, `crew_tools.py heavy run -- CMD`), None without it."""
     for n, word in enumerate(words[:3]):
         if word.endswith("heavy.py"):
-            return " ".join(words[n + 1:])
+            return words[n + 1:]
         if word.endswith("crew_tools.py") and words[n + 1:n + 3] == ["heavy", "run"] and "--" in words:
-            return " ".join(words[words.index("--") + 1:])
-    return part
+            return words[words.index("--") + 1:]
+    return None
 
 
-def _parts(plain):
-    """[(simple command, its words, its name)]"""
-    parts = [_unwrapped(part) for part in _SEPARATOR_RE.split(plain)]
-    return [(part, _words(part), _part_family(part)) for part in parts]
-
-
-def _part_changes(part, words, name):
+def _part_changes(words, name):
+    """What one simple command may change, apart from a redirection."""
     if name in _MOVERS or name == "playwright" and "install" in words:
         return MOVES
+    if name not in _READERS or _WRITING_RE.search(" ".join(words)) or name == "ruff" and "format" in words:
+        return WRITES
     options = _WRITING_OPTIONS.get(name)
-    writes = (name not in _READERS or _WRITING_RE.search(part) or options and any(map(options.fullmatch, words))
-              or name in _TARGETED and {w for w in words[1:] if not w.startswith("-") and "=" not in w and ">" not in w} - _USUAL_TARGETS
-              # The log of a test run or a build is not a change
-              or name not in CHECKS and _REDIRECT_RE.search(part))
-    return WRITES if writes else READS
+    if options and any(map(options.fullmatch, words)):
+        return WRITES
+    if name in _TARGETED and {w for w in words[1:] if not w.startswith("-") and "=" not in w and ">" not in w} - _USUAL_TARGETS:
+        return WRITES
+    return READS
 
 
-def changes(command):
-    """What a command may change. One that is not known to only read counts as writing."""
+def _suite(words, name):
+    """Identity of the full test suite that one simple command runs, None when it is not one."""
+    if name not in _SUITES:
+        return None
+    # After the name of the program: `python -m pytest`, `npm run test:unit`, `cargo test`
+    runner = name.split()[-1]
+    start = next((n for n, word in enumerate(words) if _program(word).split(":")[0] == runner), None)
+    if start is None:
+        return None
+    given, skip = [], False
+    for word in (word.strip("\"'") for word in words[start + 1:]):
+        if skip or ">" in word:
+            skip = word.endswith(">")
+        elif not word.startswith("-"):
+            given.append(word)
+        elif word.split("=")[0] in _FILTERS or runner == "pytest" and re.match(r"-[km]\w", word):  # `-kname`
+            return None
+    if runner == "pytest":  # `_`: a quoted argument with a space
+        targeted = any("::" in word or word.endswith(".py") or word == "_" for word in given)
+    else:
+        targeted = set(given) - _NOT_FILTERS.get(name, {".", "./..."})
+    script = words[start] if name.split()[0] in _SCRIPT_RUNNERS else ""
+    return None if targeted else [name, script, given]
+
+
+# family: name of the first command that runs tests, a build or a linter (`pytest`), as its output is what a digest would shorten;
+#   else of the first one that may do so (`python`, `other`), else of the first real command (`git status`).
+#   A command given to the queue for heavy commands keeps the name of the queue's program.
+# changes: READS, WRITES or MOVES; a command that is not known to only read counts as writing.
+# suite: identity of the full test suite it runs, with its folder; None without one, or when an unknown script starts it.
+# folder: where its first real command runs.
+Reading = collections.namedtuple("Reading", "family changes suite folder")
+
+
+def read(command, cwd=""):
     plain = _plain(command)
     if plain is None:
-        return WRITES
-    parts = [part for part in _parts(plain) if part[2]]
-    if any(name in CHECKS for *_, name in parts):  # `pytest | tee a.log`
-        parts = [part for part in parts if part[1][0] != "tee"]
-    return max((_part_changes(*part) for part in parts), default=READS)
-
-
-def _is_filter(option):
-    """`-k`, `--lf`, `--test=a`, `-kname`"""
-    return option.split("=")[0] in _FILTERS or re.match(r"-[kmt]\w", option)
-
-
-def suite(command, cwd):
-    """Identity of the full test suite that a command runs: folder, program and folders given to it. None without one.
-    A runner started by a script that is not known is not seen."""
-    plain = _plain(command)
-    folders = []
-    for _, words, name in _parts(plain or ""):
+        return Reading("other", WRITES, None, json.dumps([cwd]))
+    names, changes, suite, folders, folder, checked = [], READS, None, [cwd], None, False
+    pieces = _SEPARATOR_RE.split(plain)
+    for before, part in zip(["", *pieces[1::2]], pieces[::2]):
+        words = _words(part)
         if words[:1] in (["cd"], ["pushd"]):
-            folders += words[1:]
-        if name not in _SUITES:
+            folders = words[1:2] if _ABSOLUTE_RE.match("".join(words[1:2])) else folders + words[1:2]
+        name = _name(words)
+        if name is None:
             continue
-        # After the name of the program: `python -m pytest`, `npm run test:unit`, `cargo test`
-        runner = name.split()[-1]
-        start = next((n for n, word in enumerate(words) if re.split(r"[/\\]", word)[-1].split(":")[0].removesuffix(".exe") == runner), None)
-        if start is None:
-            continue
-        given, skip, filtered = [], False, False
-        for word in (word.strip("\"'") for word in words[start + 1:]):
-            if skip or ">" in word:
-                skip = word.endswith(">")
-            elif word.startswith("-"):
-                filtered = filtered or _is_filter(word)
-            else:
-                given.append(word)
-        if runner == "pytest":  # `_`: a quoted argument with a space
-            targeted = any("::" in word or word.endswith(".py") or word == "_" for word in given)
-        else:
-            targeted = set(given) - _NOT_TARGETS
-        if not targeted and not filtered:
-            script = words[start] if ":" in words[start] and name.split()[0] in _SCRIPT_RUNNERS else ""
-            return json.dumps([cwd, folders, name, script, given])
-    return None
+        names.append(name)
+        folder = folder or json.dumps(folders)
+        queued = _queued(words)
+        if queued is not None:
+            words = _words(" ".join(queued))
+            name = _name(words) or "other"
+        checked = name in CHECKS or before == "|" and checked  # what follows in a pipe only handles its output
+        if not (checked and words[0] == "tee"):
+            changes = max(changes, _part_changes(words, name))
+        if not checked and _REDIRECT_RE.search(part):  # the log of a test run or a build is not a change
+            changes = max(changes, WRITES)
+        found = None if suite else _suite(words, name)
+        suite = json.dumps([folders, *found]) if found else suite
+    # The first one of the best rank
+    family = min(names, key=lambda n: 0 if n in CHECKS else 1 if n in UNCLEAR else 2, default="other")
+    return Reading(family, changes, suite, folder or json.dumps(folders))
+
+
+def family(command):
+    return read(command).family

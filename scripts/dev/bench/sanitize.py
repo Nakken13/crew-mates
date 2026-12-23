@@ -15,7 +15,7 @@ import secrets
 import sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "crew"))
-from crewlib import telemetry  # noqa: E402
+from crewlib import commands, telemetry  # noqa: E402
 
 EPOCH = datetime.datetime(2000, 1, 1, tzinfo=datetime.timezone.utc)
 KEYS = set("""type subtype timestamp sessionId version uuid parentUuid cwd gitBranch isSidechain agentId effort message id role model content usage
@@ -67,7 +67,7 @@ class _Sanitizer:
         if (place, key) == ("line", "timestamp"):
             return self.time(text)
         if place in telemetry.SHELLS and key == "command":
-            family = telemetry._family(text)
+            family = commands.family(text)
             if family != "other" and len(text) >= len(family):
                 return f"{family} {self.hash(text)}"[:len(text)]
         known = VALUES.get((place, key))

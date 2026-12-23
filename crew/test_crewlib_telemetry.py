@@ -431,7 +431,7 @@ def test_calls_imported_by_an_older_format_get_their_new_family(project, monkeyp
     project.write("s1.jsonl", _shell(project, ("Bash", {"command": "git status; pytest"}, "x")))
     with monkeypatch.context() as older:
         older.setattr(telemetry, "FORMAT", telemetry.FORMAT - 1)
-        older.setattr(commands, "family", lambda command: "git status")
+        older.setattr(commands, "read", lambda command, cwd: commands.Reading("git status", commands.READS, None, ""))
         _import()
     assert _import()["added"]["tools"] == 0
     assert _rows("SELECT family, output_chars FROM telemetry_tool") == [("pytest", 1)]
@@ -634,7 +634,7 @@ def test_100_mb_import_and_empty_import_are_fast(project):
 
 # --- what the loop report needs ---------------------------------------------
 
-READ, WRITES, MOVES = 0, 1, 2
+READ, WRITES, MOVES = commands.READS, commands.WRITES, commands.MOVES
 
 
 @pytest.mark.parametrize("command, expected", [
@@ -644,39 +644,56 @@ READ, WRITES, MOVES = 0, 1, 2
     ("sed -i s/a/b/ a.py", WRITES), ("sed -Ei.bak s/a/b/ a.py", WRITES), ("ls &> a.txt", WRITES), ("echo x > a.txt", WRITES), ("cat > a.py <<'E'\nx\nE", WRITES), ("python fix.py", WRITES),
     ("npx eslint --fix src", WRITES), ("ruff format .", WRITES), ("find . -delete", WRITES), ("rm a; pytest", WRITES), ("./private-tool", WRITES),
     ("pytest -q > a.log 2>&1", READ), ("pytest | tee a.log", READ), ("make test", READ), ("make", READ), ("sort -u a", READ), ("grep -w a b", READ),
+    ("npm test -- -u", WRITES), ("npx playwright test b -u", WRITES), ("cat a | tee b.py; pytest", WRITES), ("ruff --quiet format .", WRITES),
     ("npm run lint:fix", WRITES), ("npx prettier -w src", WRITES), ("npx jest -u", WRITES), ("make migrate", WRITES), ("gradle spotlessApply", WRITES),
     ("pytest > a.log; echo x > b.py", WRITES), ("git bisect good", MOVES), ("npx playwright install", MOVES),
     ("pytest --snapshot-update", WRITES), ("git commit -m x", WRITES), ("git branch new", WRITES),
     ("git checkout main", MOVES), ("git stash && pytest", MOVES), ("npm install", MOVES), ("pip install x", MOVES),
 ])
 def test_whether_a_command_may_change_something(command, expected):
-    assert commands.changes(command) == expected
+    assert commands.read(command).changes == expected
 
 
 @pytest.mark.parametrize("command", [
     "pytest", "python -m pytest -q", "cd a && python -m pytest crew scripts/dev -q 2>&1 | tail -5", "npm test", "npm run test", "npx jest --ci",
-    "go test ./...", "cargo test", "pytest a.py && pytest", "npx vitest run", "mvn clean test", "npm run test:unit",
+    "go test ./...", "cargo test", "pytest a.py && pytest", "npx vitest run", "go test -timeout=60s ./...", "mvn clean test", "npm run test:unit",
     "pytest \"tests\"", "python ~/.claude/heavy.py python -m pytest -q", "python crew/crew_tools.py heavy run --name s -- python -m pytest",
 ])
 def test_a_full_suite_is_recognized(command):
-    assert commands.suite(command, "/p")
+    assert commands.read(command, "/p").suite
 
 
 @pytest.mark.parametrize("command", [
     "pytest tests/test_a.py", "pytest a.py::test_b", "pytest -k name", "pytest --lf", "pytest -m slow", "npx jest button", "npm test -- button",
     "go test ./pkg", "cargo test name", "cargo test --lib", "cargo test --test ui",
     "cargo test --no-run", "mvn test -Dtest=A", "gradle test --tests A", "grep pytest a", "npm run lint", "git status", "pytest --collect-only", "",
-    'pytest "tests/test_a.py"', 'pytest "my tests/test_a.py"', "pytest -kname", "pytest --sw", "pytest --ignore=a", "npx vitest run button",
+    'pytest "tests/test_a.py"', 'pytest "my tests/test_a.py"', "pytest -kname", "pytest --sw", "pytest --ignore=a", "npx vitest run button", "cargo test run", "npx vitest run --shard=1/2",
 ])
 def test_a_targeted_run_is_not_a_full_suite(command):
-    assert commands.suite(command, "/p") is None
+    assert commands.read(command, "/p").suite is None
 
 
 def test_the_same_suite_has_one_identity_whatever_its_output_options():
-    same = {commands.suite(c, "/p") for c in ("pytest", "python -m pytest -q", "pytest -x --tb=short | tail -20")}
-    others = {commands.suite("cd web && pytest", "/p"), commands.suite("pytest crew", "/p"), commands.suite("pytest", "/q"),
-              commands.suite("npm run test:unit", "/p"), commands.suite("npm run test:e2e", "/p")}
+    same = {commands.read(c, "/p").suite for c in ("pytest", "python -m pytest -q", "pytest -x --tb=short | tail -20")}
+    others = {commands.read("cd web && pytest", "/p").suite, commands.read("pytest crew", "/p").suite, commands.read("pytest", "/q").suite,
+              commands.read("npm run test:unit", "/p").suite, commands.read("npm run test:e2e", "/p").suite}
     assert len(same) == 1 and len(same | others) == 6
+
+
+def test_the_folder_of_a_command_follows_its_first_cd():
+    same = {commands.read("cd /p/w && pytest", cwd).folder for cwd in ("/a", "/b")}
+    assert len(same) == 1
+    assert len({commands.read("cd w && pytest", cwd).folder for cwd in ("/a", "/b")}) == 2
+    assert len({commands.read("cd /p/w && pytest", cwd).suite for cwd in ("/a", "/b")}) == 1
+
+
+def test_a_compaction_copied_into_a_subagent_file_stays_with_the_main_conversation(project):
+    line = project.line("system", 5, subtype="compact_boundary")
+    for first, second in ((None, "a1"), ("a2", None)):
+        for agent in (first, second):
+            project.write(f"s1/subagents/agent-{agent}.jsonl" if agent else "s1.jsonl", [project.answer(f"m{agent}", 1), line])
+            _import()
+    assert _rows("SELECT agent FROM telemetry_event") == [(None,)]
 
 
 def test_edits_and_commands_keep_what_the_loop_report_needs(project):
@@ -688,7 +705,7 @@ def test_edits_and_commands_keep_what_the_loop_report_needs(project):
         {**project.result("t4", 2), "toolUseResult": {"bashEditDiff": {"files": [], "changedFiles": ["a.py"]}}},
         {**project.result("t5", 2), "toolUseResult": {"bashEditDiff": {"files": [], "unavailable": True}}}])
     _import()
-    rows = {r[0]: r[1:] for r in _rows("SELECT id, changes, suite, before_hash, after_hash FROM telemetry_tool")}
+    rows = {r[0]: r[1:] for r in _rows("SELECT id, max(changes, coalesce(wrote, 0)), suite, before_hash, after_hash FROM telemetry_tool")}
     assert rows["t1"][2:] == rows["t2"][:1:-1] and None not in rows["t1"][2:]
     assert rows["t3"][2:] == (None, rows["t1"][3])
     assert (rows["t4"][0], rows["t5"][0], rows["t1"][0]) == (WRITES, READ, None)
@@ -709,7 +726,7 @@ def test_a_fork_cut_before_a_result_does_not_forget_it(project):
     _import()
     project.write("s2.jsonl", [{**call, "sessionId": "s2"}])
     _import()
-    assert _rows("SELECT changes FROM telemetry_tool") == [(WRITES,)]
+    assert _rows("SELECT changes, wrote FROM telemetry_tool") == [(READ, 1)]
 
 
 def test_a_store_of_the_former_schema_is_completed(project, monkeypatch):
@@ -719,7 +736,7 @@ def test_a_store_of_the_former_schema_is_completed(project, monkeypatch):
         older.setattr(telemetry, "FORMAT", telemetry.FORMAT - 1)
         _import()
     with store.open(telemetry.tables) as st:
-        assert st.write(lambda db: [db.execute(f"ALTER TABLE telemetry_tool DROP COLUMN {c}") for c in ("changes", "suite", "before_hash", "after_hash", "cwd_hash")]
+        assert st.write(lambda db: [db.execute(f"ALTER TABLE telemetry_tool DROP COLUMN {c}") for c in ("changes", "suite", "before_hash", "after_hash", "folder_hash", "wrote")]
                         and db.execute("ALTER TABLE telemetry_event DROP COLUMN agent") and db.execute("UPDATE store_module SET version = 1 WHERE name = 'telemetry'"))
     assert len(former.migrations) == 2
     assert _import()["ok"]
