@@ -39,6 +39,11 @@ COMPACTION = "compaction"
 FAIL = bash("pytest a.py", True)
 
 
+def cd(folder, step):
+    """The step, made from another folder."""
+    return *step, folder
+
+
 def _write(project, steps, session="s1", agent_id=None, start=0):
     """One request for each step."""
     lines = []
@@ -47,8 +52,9 @@ def _write(project, steps, session="s1", agent_id=None, start=0):
         if step == COMPACTION:
             lines.append(project.line("system", at, session, subtype="compact_boundary"))
             continue
-        tool, data, error, out = step
-        lines += [project.answer(f"m-{key}", at, USAGE, [_call(f"t-{key}", tool, **data)], session=session),
+        tool, data, error, out, *cwd = step
+        place = {"cwd": f"{project.root}/{cwd[0]}"} if cwd else {}
+        lines += [project.answer(f"m-{key}", at, USAGE, [_call(f"t-{key}", tool, **data)], session=session) | place,
                   project.result(f"t-{key}", at + 1, out, error, session)]
     project.write(f"{session}/subagents/agent-{agent_id}.jsonl" if agent_id else f"{session}.jsonl", lines)
 
@@ -79,15 +85,21 @@ JUSTIFIED = {
         [FAIL, FAIL, bash("npm install"), FAIL],
         [FAIL, bash("pytest a.py"), FAIL, FAIL],  # flaky
         [FAIL, FAIL],
+        [cd(folder, FAIL) for folder in "abc"],
+        [FAIL, FAIL, ("EnterWorktree", {"path": "w"}, False, "ok"), FAIL],
+        [FAIL, FAIL, ("mcp__blender__execute", {"code": "x"}, False, "ok"), FAIL],
+        [FAIL, FAIL, bash("git bisect good"), FAIL],
         [bash("pytest a.py", True), bash("pytest b.py", True), bash("pytest c.py", True)]],
     "repeated_read": [
         [read(), read(), edit("x", "y"), read()],
         [read(), read(), read(out="other text")],
         [read(offset=1, limit=9), read(offset=10, limit=9), read(offset=19, limit=9)],
         [read(), read(), COMPACTION, read()],
+        [read("a.pdf", pages=pages) for pages in ("1-5", "6-10", "11-15")],
         [read(), read(), bash("git switch b"), read()]],
     "restored_edit": [
         [edit("x", "y"), edit("y", "x"), edit("v", "w"), edit("w", "v")],  # breaks two places in turn to check a test
+        [edit("x", "y"), edit("x", "y"), edit("y", "x"), edit("y", "x")],  # one undo of a change made in two places
         [edit("x", "y"), edit("x", "y"), edit("x", "y")],  # the same change in several places
         [edit("x", "y"), edit("y", "x"), bash("git checkout main"), edit("x", "y")],
         [edit("x", "y"), edit("y", "x"), edit("x", "y", error=True)],
@@ -132,6 +144,26 @@ def test_a_failing_script_does_not_hide_its_own_loop(project):
     assert _found(_run()) == {"failing_command": 1}
 
 
+def test_a_compaction_belongs_to_its_conversation(project):
+    _write(project, [read(), read(), COMPACTION, read()], agent_id="a1")
+    _write(project, [FAIL])
+    assert _found(_run()) == {}
+    _write(project, [read(), read(), bash("git log"), read()], session="s2", start=200)
+    _write(project, [COMPACTION], session="s2", agent_id="a2", start=215)
+    assert _found(_run()) == {"repeated_read": 1}
+
+
+def test_a_suite_that_may_have_edited_files_is_not_judged(project):
+    _write(project, [bash("python edit.py; pytest")] * 3 + [bash("git log")])
+    rule = _run()["rules"]["full_suite"]
+    assert (rule["loops"], rule["state"], rule["not_judged"]) == (0, "partial", 3)
+
+
+def test_a_notebook_edit_does_not_look_like_an_older_import(project):
+    _write(project, LOOPS["restored_edit"] + [("NotebookEdit", {"notebook_path": "a.ipynb", "new_source": "x"}, False, "ok")])
+    assert _run()["rules"]["restored_edit"]["state"] == "ok"
+
+
 def test_two_conversations_do_not_add_up(project):
     _write(project, [FAIL, FAIL])
     _write(project, [FAIL, FAIL], agent_id="a1", start=100)
@@ -151,6 +183,7 @@ def test_tokens_are_those_of_the_repeats_and_count_once(project):
     _write(project, [bash("pytest", True)] * 4 + [read(f"{n}.py") for n in range(6)])
     out = _run()
     assert _found(out) == {"failing_command": 1, "full_suite": 1}
+    assert out["total"]["loops"]["value"] == 1  # one series of calls
     assert out["rules"]["full_suite"]["tokens"] == {"value": 3 * 370, "n": 3, "kind": "heuristic"}
     assert out["total"]["tokens"]["value"] == 3 * 370
     assert out["total"]["share"] == {"value": 0.3, "n": 10, "kind": "heuristic"}

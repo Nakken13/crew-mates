@@ -25,9 +25,10 @@ import statistics
 import time
 
 import crewlib
-from crewlib import doctor, store
+from crewlib import commands, doctor, store
 
 SHELLS = ("Bash", "PowerShell")
+AGENTS = ("Agent", "Task")
 FORMAT = 3  # raise it when the parser reads more: every file is then read again
 MAX_BAD_SHARE = 0.05
 TOKENS = ("input", "output", "cache_read", "cache_write", "cache_write_1h", "cache_write_5m")
@@ -36,58 +37,7 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache
 NAME_RE = re.compile(r"[A-Za-z0-9_.@:/\[\]-]{1,200}")
 # Lines worth decoding: the others (attachments, request copies...) are most of some files.
 MARKERS_RE = re.compile(rb'"assistant"|"tool_result"|"turn_duration"|"compact_boundary"')
-
-_SEPARATOR_RE = re.compile(r"&&|\|\||[;|\n]")
-_ASSIGNMENT_RE = re.compile(r"\w+=\S*")
-_SUBSHELL_RE = re.compile(r"^\s*(?:(?:\w+=)?\$?\(\s*)*")  # `(cd a`, `X=$(git status`
-_PREFIXES = {"sudo", "time", "env", "command", "npx", "bunx", "exec", "nohup", "do", "then", "else", "elif", "if", "while", "until", "!", "{"}
-_SETUP = set("""cd export set source pushd popd for done fi case esac [ [[ } true false exit return break continue wait unset trap shift
-local""".split())
-# A command outside these lists is stored as `other`: its name could say something private.
-_PROGRAMS = set("""awk basename bash bun cargo cat chmod claude cmake cp curl cut date deno diff dirname docker dotnet du echo eslint
-find gh git go gradle grep head jest jq kubectl ls make mkdir mv mvn mypy node npm perl pip playwright pnpm poetry powershell prettier printf
-psql pwd pwsh py pytest python python3 rg rm ruby ruff sed sh sleep sort sqlite3 stat tail tar tee terraform test touch tr tsc
-uniq uv vite vitest wc wget which xargs yarn""".split())
-_SCRIPT_RUNNERS = ("npm", "pnpm", "yarn", "bun")  # `npm run lint` is a lint
-_SUBCOMMANDS = {
-    "git": set("""add am apply bisect blame branch checkout cherry-pick clean clone commit config diff fetch grep init log
-ls-files merge mv pull push rebase remote reset restore rev-parse rm show stash status switch tag worktree""".split()),
-    "gh": {"api", "issue", "pr", "release", "repo", "run", "workflow"},
-    **dict.fromkeys(_SCRIPT_RUNNERS, {"add", "build", "ci", "install", "lint", "run", "start", "test"}),
-    "cargo": {"build", "check", "clippy", "fmt", "run", "test"},
-    "go": {"build", "mod", "run", "test", "vet"},
-    "docker": {"build", "compose", "exec", "logs", "ps", "run"},
-}
-# Commands that run tests, a build or a linter
-_CHECKS = {"cmake", "eslint", "gradle", "jest", "make", "mvn", "mypy", "playwright", "prettier", "pytest", "ruff", "tsc", "vitest",
-           "cargo build", "cargo check", "cargo clippy", "cargo fmt", "cargo test", "docker build", "go build", "go test", "go vet",
-           *(f"{tool} {action}" for tool in _SCRIPT_RUNNERS for action in ("build", "lint", "test"))}
-# May run some: only the name of the program is known
-_UNCLEAR = {"other", "bash", "bun", "deno", "docker", "docker compose", "docker exec", "docker run", "dotnet", "node", "npm", "perl", "pnpm", "poetry",
-            "powershell", "pwsh", "py", "python", "python3", "ruby", "sh", "uv", "vite", "xargs", "yarn",
-            *(f"{tool} run" for tool in (*_SCRIPT_RUNNERS, "cargo", "go"))}
-_HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w++)\1(.*?)^[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE)
-_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
-
-# What a command may change: nothing, files, or the branch or environment
-READS, WRITES, MOVES = 0, 1, 2
-_READERS = {*"awk basename cat cut date diff dirname du echo find grep head jest jq ls mypy playwright printf pwd pytest rg sed sleep sort stat tail"
-            " tr tsc uniq vitest wc which eslint gh".split(), "docker logs", "docker ps", "go vet",
-            *(f"git {action}" for action in "bisect blame diff fetch grep log ls-files remote rev-parse show status".split()),
-            *(f"cargo {action}" for action in ("build", "check", "clippy", "test")), "go build", "go test", "cmake", "gradle", "make", "mvn", "prettier", "ruff",
-            *(f"{tool} {action}" for tool in _SCRIPT_RUNNERS for action in ("build", "lint", "test"))}
-_MOVERS = {"pip", *(f"git {action}" for action in "am apply checkout cherry-pick clean merge pull rebase reset restore revert stash switch".split()),
-           *(f"{tool} {action}" for tool in _SCRIPT_RUNNERS for action in ("add", "ci", "install"))}
-_WRITING_RE = re.compile(r"\s(?:--fix|--write|--?delete|-exec|-execdir|--(?:snapshot-)?update|--update-snapshots?)\b|\b(?:ruff|prettier) format\b")
-_SED_WRITES_RE = re.compile(r"-[a-zA-Z]{0,9}i.*|--in-place.*")
-_REDIRECT_RE = re.compile(r">>?(?!&)\s*(?!/dev/null\b|\$null\b|NUL\b)[^\s>]", re.IGNORECASE)
 _DIFF_KEYS = ("changedFiles", "createdFiles", "deletedFiles")
-
-# Full test suites: a run without a file, a name or another filter
-_SUITES = {"pytest", "jest", "vitest", "playwright", "cargo test", "go test", "gradle", "mvn", *(f"{tool} test" for tool in _SCRIPT_RUNNERS)}
-_FILTERS = {"-k", "-m", "-t", "-g", "-h", "-run", "--lf", "--last-failed", "--grep", "--filter", "--project", "--testNamePattern", "--testPathPattern",
-            "--testPathPatterns", "--collect-only", "--co", "--help", "--version", "--list", "--lib", "--bin", "--bins", "--doc", "--example", "--examples", "--test", "--tests", "--no-run",
-            "-Dtest"}
 
 
 def tables():
@@ -113,10 +63,12 @@ def tables():
         "CREATE INDEX telemetry_request_agent ON telemetry_request(agent)",
         "CREATE INDEX telemetry_tool_at ON telemetry_tool(at)",
     ], [
-        # NULL: imported before this migration, or without object. changes: READS, WRITES or MOVES, commands only.
-        # suite: the full test suite run by a command. before_hash, after_hash: text replaced and written by an edit
+        # NULL: imported before this migration, or without object. changes: see `commands`, commands only.
+        # cwd_hash: folder it starts from, commands only. suite: the full test suite run by a command. before_hash, after_hash: text replaced and written by an edit
         "ALTER TABLE telemetry_tool ADD COLUMN changes INTEGER",
-        *(f"ALTER TABLE telemetry_tool ADD COLUMN {name} TEXT" for name in ("suite", "before_hash", "after_hash")),
+        *(f"ALTER TABLE telemetry_tool ADD COLUMN {name} TEXT" for name in ("suite", "before_hash", "after_hash", "cwd_hash")),
+        # agent: NULL for the main conversation, and for an event imported before this migration
+        "ALTER TABLE telemetry_event ADD COLUMN agent TEXT",
     ]], {"telemetry_request": "at", "telemetry_tool": "at", "telemetry_event": "at"})
 
 
@@ -154,118 +106,6 @@ def _hash(salt, data):
     if isinstance(data, str):
         data = data.encode("utf-8", "surrogatepass")
     return hashlib.blake2b(data, key=salt, digest_size=12).hexdigest()
-
-
-def _family(command):
-    """Name of the first command that runs tests, a build or a linter (`pytest`): its output is what a digest would shorten.
-    Else of the first one that may do so (`python`, `other`), else of the first real command (`git status`)."""
-    plain = _plain(command)
-    if plain is None:
-        return "other"
-    names = [name for name in map(_part_family, _SEPARATOR_RE.split(plain)) if name]
-    return min(names, key=lambda n: 0 if n in _CHECKS else 1 if n in _UNCLEAR else 2, default="other")  # the first one of the best rank
-
-
-def _plain(command):
-    """The command without the text given to it nor its quoted arguments, which are not commands; None when it is too long to be taken apart."""
-    if len(command) >= 20_000 or command.count("<<") >= 100:
-        return None
-    plain = _HEREDOC_RE.sub(lambda m: m[3].split("\n")[0] + "\n", command.replace("\\\n", " "))
-    return _QUOTED_RE.sub(lambda m: "_" if re.search(r"[\s;|&>]", m[0]) else m[0], plain)
-
-
-def _changes(command):
-    """What a command may change. One that is not known to only read counts as writing."""
-    plain = _plain(command)
-    if plain is None:
-        return WRITES
-    parts = [_unwrapped(part) for part in _SEPARATOR_RE.split(plain)]
-    names = {name for name in map(_part_family, parts) if name}
-    if names & _MOVERS:
-        return MOVES
-    if names - _READERS or _WRITING_RE.search(plain) or _REDIRECT_RE.search(plain):
-        return WRITES
-    return WRITES if any(words[:1] == ["sed"] and any(map(_SED_WRITES_RE.fullmatch, words)) for words in map(_words, parts)) else READS
-
-
-def _unwrapped(part):
-    """A simple command without the queue for heavy commands it may go through (`heavy.py CMD`, `crew_tools.py heavy run -- CMD`)."""
-    words = part.split()
-    for n, word in enumerate(words[:3]):
-        if word.endswith("heavy.py"):
-            return " ".join(words[n + 1:])
-        if word.endswith("crew_tools.py") and words[n + 1:n + 3] == ["heavy", "run"] and "--" in words:
-            return " ".join(words[words.index("--") + 1:])
-    return part
-
-
-def _suite(command, cwd):
-    """Identity of the full test suite that a command runs: folder, program and folders given to it. None without one.
-    A runner started by a script that is not known is not seen."""
-    plain, folders = _plain(command), []
-    for part in map(_unwrapped, _SEPARATOR_RE.split(plain or "")):
-        words = _words(part)
-        if words[:1] in (["cd"], ["pushd"]):
-            folders += words[1:]
-        family = _part_family(part)
-        if family not in _SUITES:
-            continue
-        # After the name of the program: `python -m pytest`, `npm run test`, `cargo test`
-        name = family.split()[-1]
-        start = next((n for n, word in enumerate(words) if re.split(r"[/\\]", word)[-1].split(":")[0].removesuffix(".exe") == name), None)
-        if start is None:
-            continue
-        given, skip, options = [], False, set()
-        for word in words[start + 1:]:
-            if skip or ">" in word:
-                skip = word.endswith(">")
-            elif word.startswith("-"):
-                options.add(word.split("=")[0])
-            else:
-                given.append(word)
-        if name == "pytest":
-            targeted = any("::" in word or word.endswith(".py") for word in given)
-        else:  # a file or a name; the last three are goals of gradle and mvn
-            targeted = set(given) - {".", "./...", "test", "verify", "check"}
-        if not targeted and not options & _FILTERS:
-            return json.dumps([cwd, folders, family, given])
-    return None
-
-
-def _words(part):
-    """Words of one simple command, without what only introduces it."""
-    words = _SUBSHELL_RE.sub("", part).rstrip(") \t\r").split()
-    while words:
-        if words[0] == "timeout":  # `timeout -k 5 110 pytest`
-            words = words[1:]
-            while words and re.fullmatch(r"-.*|[\d.]+[smhd]?", words[0]):
-                words.pop(0)
-        elif words[:2] in (["uv", "run"], ["poetry", "run"]) and len(words) > 2 and not words[2].startswith("-"):
-            words = words[2:]
-        elif words[0] in _PREFIXES or _ASSIGNMENT_RE.fullmatch(words[0]):
-            words.pop(0)
-        else:
-            break
-    return words
-
-
-def _part_family(part):
-    """Name of one simple command, `other` when it is not a known one, None when it is only shell syntax or setup."""
-    words = _words(part)
-    if not words or words[0] in _SETUP or words[0].startswith("#"):
-        return None
-    program = re.split(r"[/\\]", words[0].strip("\"'"))[-1].lower().removesuffix(".exe")
-    if program in ("python", "python3", "py") and len(words) > 2 and words[1] == "-m" and words[2] in _PROGRAMS:
-        return words[2]
-    if program not in _PROGRAMS:
-        return "other"
-    known = _SUBCOMMANDS.get(program)
-    if not known:
-        return program
-    subs = [w for w in (word.split(":")[0] for word in words[1:]) if w in known]
-    if program in _SCRIPT_RUNNERS and subs[:1] == ["run"]:
-        subs = subs[1:] or subs  # `npm run lint` is a lint
-    return f"{program} {subs[0]}" if subs else program
 
 
 def _text_of(content):
@@ -338,21 +178,23 @@ class _Chunk:
         is_command = tool in SHELLS and isinstance(command, str)
         changes = suite = None
         if is_command:
-            changes, suite = _changes(command), _suite(command, cwd if isinstance(cwd, str) else "")
+            changes, suite = commands.changes(command), commands.suite(command, cwd if isinstance(cwd, str) else "")
         before, after = (data.get(key) for key in {"Edit": ("old_string", "new_string"), "Write": ("", "content")}.get(tool, ("", "")))
-        if is_command:  # the description is free text that changes from one call to the next
-            data = {**{k: v for k, v in data.items() if k != "description"}, "command": " ".join(command.split())}
+        if tool in AGENTS or is_command:  # the description is free text that changes from one call to the next
+            data = {k: v for k, v in data.items() if k != "description"}
+        if is_command:
+            data["command"] = " ".join(command.split())
         self.tools.append((
-            tool_id, self.project, session, self.agent, mid, at, tool, _family(command) if is_command else None,
+            tool_id, self.project, session, self.agent, mid, at, tool, commands.family(command) if is_command else None,
             _hash(self.salt, json.dumps(data, sort_keys=True)),
             _hash(self.salt, os.path.normcase(os.path.normpath(target))) if isinstance(target, str) else None,
             _count(data.get("offset")), _count(data.get("limit")), changes,
-            *(_hash(self.salt, text) if isinstance(text, str) else None for text in (suite, before, after))))
+            *(_hash(self.salt, text) if isinstance(text, str) else None for text in (suite, before, after, cwd if is_command else None))))
 
     def _results(self, line):
         content = _dict(line.get("message")).get("content")
         diff = _dict(_dict(line.get("toolUseResult")).get("bashEditDiff"))
-        wrote = WRITES if any(diff.get(key) for key in _DIFF_KEYS) else READS
+        wrote = commands.WRITES if any(diff.get(key) for key in _DIFF_KEYS) else commands.READS
         for block in content if isinstance(content, list) else []:
             if isinstance(block, dict) and block.get("type") == "tool_result" and _name(block.get("tool_use_id")):
                 text = _text_of(block.get("content"))
@@ -365,14 +207,14 @@ class _Chunk:
         is_turn = line["subtype"] == "turn_duration"
         duration = _count(line.get("durationMs")) if is_turn else 0
         if None not in (at, session, duration):
-            self.events.append(("turn" if is_turn else "compaction", at, duration, self.project, session))
+            self.events.append(("turn" if is_turn else "compaction", at, duration, self.project, session, self.agent))
 
     def save(self, db):
         """Write the rows; {kind: number of new ones}."""
         def count(table):
             return db.execute(f"SELECT count(*) FROM telemetry_{table}").fetchone()[0]
 
-        before = count("request"), count("tool")  # the row count of an upsert includes the updated rows
+        before = count("request"), count("tool"), count("event")  # the row count of an upsert includes the updated rows
         db.executemany(
             "INSERT INTO telemetry_request(id, project, session, agent, at, model, effort, input, output, cache_read, cache_write,"
             " cache_write_1h, cache_write_5m) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET"
@@ -381,15 +223,19 @@ class _Chunk:
             + ", ".join(f" {c} = coalesce(max({c}, excluded.{c}), {c}, excluded.{c})" for c in ("cache_write_1h", "cache_write_5m")),
             self.requests)
         db.executemany("INSERT INTO telemetry_tool(id, project, session, agent, request, at, tool, family, input_hash, target_hash,"
-                       " range_start, range_limit, changes, suite, before_hash, after_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+                       " range_start, range_limit, changes, suite, before_hash, after_hash, cwd_hash)"
+                       " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
                        # Only the reading of a command and the figures added since change from one format to the next
-                       " ON CONFLICT(id) DO UPDATE SET family = excluded.family, changes = excluded.changes, suite = excluded.suite,"
+                       " ON CONFLICT(id) DO UPDATE SET family = excluded.family, input_hash = excluded.input_hash, suite = excluded.suite,"
+                       # A result already read may have told of a change; NULL when it is not a command
+                       " changes = max(excluded.changes, coalesce(changes, 0)), cwd_hash = excluded.cwd_hash,"
                        " before_hash = excluded.before_hash, after_hash = excluded.after_hash", self.tools)
         db.executemany("UPDATE telemetry_tool SET output_chars = ?, error = ?, output_hash = CASE tool WHEN 'Read' THEN ? END,"
                        " changes = max(changes, ?) WHERE id = ?",
                        self.results)
-        events = db.executemany("INSERT OR IGNORE INTO telemetry_event VALUES (?,?,?,?,?)", self.events)
-        return {"requests": count("request") - before[0], "tools": count("tool") - before[1], "events": max(events.rowcount, 0)}
+        db.executemany("INSERT INTO telemetry_event(kind, at, duration_ms, project, session, agent) VALUES (?,?,?,?,?,?)"
+                       " ON CONFLICT DO UPDATE SET agent = excluded.agent", self.events)
+        return {"requests": count("request") - before[0], "tools": count("tool") - before[1], "events": count("event") - before[2]}
 
 
 # --- location ---------------------------------------------------------------
@@ -716,8 +562,8 @@ _KNOWN_AGENTS = {"Explore", "Plan", "claude", "claude-code-guide", "fork", "gene
 _MODEL_RE = re.compile(r"claude-[a-z0-9.-]{1,40}")
 _FAMILY_GROUPS = {
     "read": set("awk cat cut find grep head jq ls rg sed sort tail tr uniq wc".split()),
-    "check": _CHECKS,
-    "unclear": _UNCLEAR,
+    "check": commands.CHECKS,
+    "unclear": commands.UNCLEAR,
 }
 
 
@@ -872,18 +718,18 @@ def _versions(files, sessions):
 _Request = collections.namedtuple("_Request", ("session", "agent", "agent_type", "at", "model", *TOKENS, "id"))
 _Call = collections.namedtuple(
     "_Call", "session agent at tool family input_hash target_hash range_start range_limit output_chars output_hash error"
-             " request changes suite before_hash after_hash")
+             " request changes suite before_hash after_hash cwd_hash")
 
 
 def load(root, after=None, before=None):
-    """(requests, tool calls, [(kind, at, duration_ms, session)], [(name, version)] of the files, number of unavailable files)
+    """(requests, tool calls, [(kind, at, duration_ms, session, agent)], [(name, version)] of the files, number of unavailable files)
     of a period, in time order. Raises OSError when the store cannot tell."""
     with _reader(root) as (st, rows, project):
         where = "WHERE project = ? AND at >= ? AND at < ?"
         params = (project, after if after is not None else 0, before if before is not None else 1e12)
         requests, tools = ([kind(*r) for r in rows(f"SELECT {', '.join(kind._fields)} FROM {table} {where} ORDER BY at, id", params)]
                            for kind, table in ((_Request, "telemetry_request"), (_Call, "telemetry_tool")))
-        events = rows(f"SELECT kind, at, duration_ms, session FROM telemetry_event {where} ORDER BY at", params)
+        events = rows(f"SELECT kind, at, duration_ms, session, agent FROM telemetry_event {where} ORDER BY at", params)
         files = rows("SELECT name, version FROM telemetry_file WHERE project = ? AND available", (project,))
         return requests, tools, events, files, len(_unavailable(st, project))
 
@@ -901,7 +747,7 @@ def _measure(root, after, before, unreadable):
     models = collections.Counter(r.model if _MODEL_RE.fullmatch(r.model) else "other" for r in requests)
     main_tools = [call for call in tools if call.agent is None]
     output = {"main": _tool_output(main_tools), "all": _tool_output(tools)}
-    turns = [ms for kind, _, ms, _ in events if kind == "turn"]
+    turns = [ms for kind, _, ms, *_ in events if kind == "turn"]
     from crewlib import loops  # it reads the rows of this module
     looped = loops.detect(requests, tools, events)["total"]
 
@@ -932,6 +778,7 @@ def _measure(root, after, before, unreadable):
             **_tool_figures(main_tools, output["main"], "main"),
             **_tool_figures(tools, output["all"], "all"),
             "loops_all": looped["loops"],
+            "loop_calls_not_judged_all": looped["not_judged"],
             "loop_tokens_share_all": looped["share"],
             # A history without any entry in the period is a known zero
             "closures": _figure(None, 0) if days is None else {"value": len(days), "n": len(days), "kind": "measured"},

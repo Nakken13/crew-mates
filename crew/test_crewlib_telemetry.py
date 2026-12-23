@@ -12,7 +12,7 @@ import pytest
 
 CREW = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(CREW))
-from crewlib import store, telemetry  # noqa: E402
+from crewlib import commands, store, telemetry  # noqa: E402
 
 T0 = 1_796_000_000  # 2026-11-30
 
@@ -424,14 +424,14 @@ def test_an_unusable_store_is_reported(project):
     ("git status; python scripts/test_x.py", "python"), ("cat a; ./private-tool", "other"), ("git status \\\n  --short", "git status"),
     ("for f in a b; do cat $f; done", "cat"), ("X=$(git status); echo $X", "git status"), ("x" * 20_000, "other")])
 def test_a_command_is_filed_under_the_check_it_runs_or_may_run(command, family):
-    assert telemetry._family(command) == family
+    assert commands.family(command) == family
 
 
 def test_calls_imported_by_an_older_format_get_their_new_family(project, monkeypatch):
     project.write("s1.jsonl", _shell(project, ("Bash", {"command": "git status; pytest"}, "x")))
     with monkeypatch.context() as older:
         older.setattr(telemetry, "FORMAT", telemetry.FORMAT - 1)
-        older.setattr(telemetry, "_family", lambda command: "git status")
+        older.setattr(commands, "family", lambda command: "git status")
         _import()
     assert _import()["added"]["tools"] == 0
     assert _rows("SELECT family, output_chars FROM telemetry_tool") == [("pytest", 1)]
@@ -643,34 +643,40 @@ READ, WRITES, MOVES = 0, 1, 2
     ("pytest -q > /dev/null", READ), ("python ~/.claude/heavy.py python -m pytest", READ), ("grep 'a > b' x", READ),
     ("sed -i s/a/b/ a.py", WRITES), ("sed -Ei.bak s/a/b/ a.py", WRITES), ("ls &> a.txt", WRITES), ("echo x > a.txt", WRITES), ("cat > a.py <<'E'\nx\nE", WRITES), ("python fix.py", WRITES),
     ("npx eslint --fix src", WRITES), ("ruff format .", WRITES), ("find . -delete", WRITES), ("rm a; pytest", WRITES), ("./private-tool", WRITES),
+    ("pytest -q > a.log 2>&1", READ), ("pytest | tee a.log", READ), ("make test", READ), ("make", READ), ("sort -u a", READ), ("grep -w a b", READ),
+    ("npm run lint:fix", WRITES), ("npx prettier -w src", WRITES), ("npx jest -u", WRITES), ("make migrate", WRITES), ("gradle spotlessApply", WRITES),
+    ("pytest > a.log; echo x > b.py", WRITES), ("git bisect good", MOVES), ("npx playwright install", MOVES),
     ("pytest --snapshot-update", WRITES), ("git commit -m x", WRITES), ("git branch new", WRITES),
     ("git checkout main", MOVES), ("git stash && pytest", MOVES), ("npm install", MOVES), ("pip install x", MOVES),
 ])
 def test_whether_a_command_may_change_something(command, expected):
-    assert telemetry._changes(command) == expected
+    assert commands.changes(command) == expected
 
 
 @pytest.mark.parametrize("command", [
     "pytest", "python -m pytest -q", "cd a && python -m pytest crew scripts/dev -q 2>&1 | tail -5", "npm test", "npm run test", "npx jest --ci",
-    "go test ./...", "cargo test", "pytest a.py && pytest", "python ~/.claude/heavy.py python -m pytest -q", "python crew/crew_tools.py heavy run --name s -- python -m pytest",
+    "go test ./...", "cargo test", "pytest a.py && pytest", "npx vitest run", "mvn clean test", "npm run test:unit",
+    "pytest \"tests\"", "python ~/.claude/heavy.py python -m pytest -q", "python crew/crew_tools.py heavy run --name s -- python -m pytest",
 ])
 def test_a_full_suite_is_recognized(command):
-    assert telemetry._suite(command, "/p")
+    assert commands.suite(command, "/p")
 
 
 @pytest.mark.parametrize("command", [
     "pytest tests/test_a.py", "pytest a.py::test_b", "pytest -k name", "pytest --lf", "pytest -m slow", "npx jest button", "npm test -- button",
     "go test ./pkg", "cargo test name", "cargo test --lib", "cargo test --test ui",
     "cargo test --no-run", "mvn test -Dtest=A", "gradle test --tests A", "grep pytest a", "npm run lint", "git status", "pytest --collect-only", "",
+    'pytest "tests/test_a.py"', 'pytest "my tests/test_a.py"', "pytest -kname", "pytest --sw", "pytest --ignore=a", "npx vitest run button",
 ])
 def test_a_targeted_run_is_not_a_full_suite(command):
-    assert telemetry._suite(command, "/p") is None
+    assert commands.suite(command, "/p") is None
 
 
 def test_the_same_suite_has_one_identity_whatever_its_output_options():
-    same = {telemetry._suite(c, "/p") for c in ("pytest", "python -m pytest -q", "pytest -x --tb=short | tail -20")}
-    others = {telemetry._suite("cd web && pytest", "/p"), telemetry._suite("pytest crew", "/p"), telemetry._suite("pytest", "/q")}
-    assert len(same) == 1 and len(same | others) == 4
+    same = {commands.suite(c, "/p") for c in ("pytest", "python -m pytest -q", "pytest -x --tb=short | tail -20")}
+    others = {commands.suite("cd web && pytest", "/p"), commands.suite("pytest crew", "/p"), commands.suite("pytest", "/q"),
+              commands.suite("npm run test:unit", "/p"), commands.suite("npm run test:e2e", "/p")}
+    assert len(same) == 1 and len(same | others) == 6
 
 
 def test_edits_and_commands_keep_what_the_loop_report_needs(project):
@@ -690,6 +696,22 @@ def test_edits_and_commands_keep_what_the_loop_report_needs(project):
     assert "SECRET" not in str(rows)
 
 
+def test_an_agent_is_asked_the_same_thing_whatever_the_description(project):
+    blocks = [_call(f"t{n}", "Agent", prompt="p", subagent_type="Explore", description=f"d{n}") for n in range(2)]
+    project.write("s1.jsonl", [project.answer("m1", 1, blocks=blocks)])
+    _import()
+    assert len(set(_rows("SELECT input_hash FROM telemetry_tool"))) == 1
+
+
+def test_a_fork_cut_before_a_result_does_not_forget_it(project):
+    call = project.answer("m1", 1, blocks=[_call("t1", "Bash", command="git status")])
+    project.write("s1.jsonl", [call, {**project.result("t1", 2), "toolUseResult": {"bashEditDiff": {"changedFiles": ["a"]}}}])
+    _import()
+    project.write("s2.jsonl", [{**call, "sessionId": "s2"}])
+    _import()
+    assert _rows("SELECT changes FROM telemetry_tool") == [(WRITES,)]
+
+
 def test_a_store_of_the_former_schema_is_completed(project, monkeypatch):
     project.write("s1.jsonl", [project.answer("m1", 1, blocks=[_call("t1", "Edit", file_path="a", old_string="x", new_string="y")])])
     former = telemetry.tables()
@@ -697,8 +719,8 @@ def test_a_store_of_the_former_schema_is_completed(project, monkeypatch):
         older.setattr(telemetry, "FORMAT", telemetry.FORMAT - 1)
         _import()
     with store.open(telemetry.tables) as st:
-        assert st.write(lambda db: [db.execute(f"ALTER TABLE telemetry_tool DROP COLUMN {c}") for c in ("changes", "suite", "before_hash", "after_hash")]
-                        and db.execute("UPDATE store_module SET version = 1 WHERE name = 'telemetry'"))
+        assert st.write(lambda db: [db.execute(f"ALTER TABLE telemetry_tool DROP COLUMN {c}") for c in ("changes", "suite", "before_hash", "after_hash", "cwd_hash")]
+                        and db.execute("ALTER TABLE telemetry_event DROP COLUMN agent") and db.execute("UPDATE store_module SET version = 1 WHERE name = 'telemetry'"))
     assert len(former.migrations) == 2
     assert _import()["ok"]
     assert None not in _rows("SELECT before_hash, after_hash FROM telemetry_tool")[0]
