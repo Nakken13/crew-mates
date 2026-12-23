@@ -1918,7 +1918,7 @@ def lint_crew():
     CURRENT_TASKS task with no parsed zone, CURRENT_TASKS task still marked draft.
     Warnings: draft task (TODO/PAUSED), self-dependency (the engine ignores it), unknown explicit `Blocked by:` ref (still never
     blocks, see `_open_tasks`), un-backticked zone path, task left in Unsorted, task with a `Spec :` line but
-    no Acceptance section / Verification line.
+    no Acceptance section / Verification line, unknown name on a `Profile:` line or unknown evidence status.
     `task` is a task slug, except for a batch section's `zone_unquoted`, where it is the batch header."""
     errors, warnings = [], []
 
@@ -1984,6 +1984,12 @@ def lint_crew():
                 add(warnings, "spec_no_acceptance", t, "derived from a spec but has no `## Acceptance` section")
             if not _VERIFICATION_RE.search(texts[t]):
                 add(warnings, "spec_no_verification", t, "derived from a spec but has no `Verification:` line")
+
+    profiled = [t for t in live if "profile" in texts[t].lower()]
+    contracts = _crewlib("contracts") if profiled else None
+    for t in profiled if contracts else ():
+        for code, detail in contracts.lint(texts[t]):
+            add(warnings, code, t, detail)
     return {"errors": errors, "warnings": warnings}
 
 
@@ -3232,9 +3238,21 @@ def _close_risk(risk, changes, size, get_diff, name, text):
             f"risk not assessed, size rules only: {type(e).__name__}: {e}"]}
 
 
+def _close_evidence(contracts, level, size, text):
+    """Evidence of the task against its `Profile:` (module crewlib/contracts.py). Never fails the pre-phase: what
+    cannot be checked does not block. `level` None (risk not assessed): taken from the size."""
+    try:
+        if contracts is None:
+            raise ImportError("crewlib/contracts.py is missing")
+        return contracts.evaluate(text, level or {"quick": "R1", "standard": "R2", "deep": "R4"}[size])
+    except Exception as e:
+        return {"required": [], "missing": [], "failed": [], "blocking": False,
+                "warnings": [f"evidence not checked: {type(e).__name__}: {e}"]}
+
+
 def close_pre(slug, base=None):
     """Read-only facts for /crew-close-task steps 2-4: unticked actions, size FLOOR
-    (quick/standard/deep, the model may raise it, never lower it), zone cross-check, reviewer agent.
+    (quick/standard/deep, the model may raise it, never lower it), risk, evidence, zone cross-check, reviewer agent.
     `base`: explicit diff base (a batch branch carries earlier tasks' commits; default = merge-base with main)."""
     name = slug if slug.endswith(".md") else slug + ".md"
     path = _find_current_task(name)
@@ -3276,6 +3294,7 @@ def close_pre(slug, base=None):
     outside = [f for f in files if f not in in_zone] if zone else []
     return {"ok": True, "task": name, "unticked": unticked, "size": size, "code_lines": code_lines,
             "reasons": reasons, "risk": risk["level"], "risk_reasons": risk["reasons"],
+            "evidence": _close_evidence(_crewlib("contracts"), risk["level"], size, text),
             "base": base, "zone": zone, "files_in_zone": in_zone,
             "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir())}
 
