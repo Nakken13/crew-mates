@@ -458,13 +458,14 @@ def test_git_never_runs_in_a_folder_that_is_not_a_checkout_of_the_project(repo, 
     _save(repo)
     data = _saved(repo)
     _write(repo, "vendor/x.txt", "x")
-    ran = []
+    ran, real = [], pathlib.Path.is_dir
+    monkeypatch.setattr(pathlib.Path, "is_dir", lambda path: ran.append(path) if "nowhere" in str(path) else real(path))
     monkeypatch.setattr(checkpoint.gitstate, "_git", lambda cwd, *a, **k: ran.append(cwd))
-    for folder in (repo / "vendor", repo.parent):
+    for folder in (repo / "vendor", repo.parent, "//nowhere.invalid/share"):  # a network path is not even looked at
         data["checkpoints"][0]["worktree"] = str(folder)
         _write(repo, "crew/.local/checkpoints/t.json", json.dumps(data))
         out = _show()
-        assert out["freshness"] == "unknown" and "not a checkout" in out["reason"]
+        assert out["freshness"] == "worktree missing" and "not a checkout" in out["reason"]
     assert ran == []
 
 

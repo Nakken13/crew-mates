@@ -315,7 +315,8 @@ def save(slug, notes_source=None):
 
 def _is_own_checkout(root):
     """`root` is a checkout of this project. Git runs programs named in a repository's configuration:
-    never start it in a folder just because a file says so. Read without starting Git."""
+    never start it in a folder just because a file says so. `root` is compared as text: on Windows,
+    looking at a network path is enough to send credentials there."""
     roots = _roots()
     top = next((p for p in (roots[-1], *roots[-1].parents) if (p / ".git").exists()), roots[-1])
     known = set(roots)
@@ -323,7 +324,7 @@ def _is_own_checkout(root):
         with contextlib.suppress(OSError, ValueError):
             worktree = (link.parent / link.read_text(encoding="utf-8").strip()).resolve().parent
             known |= {worktree, worktree / roots[-1].relative_to(top)}
-    return root.resolve() in known
+    return os.path.normcase(os.path.abspath(root)) in {os.path.normcase(path) for path in known}
 
 
 def _committed_since(root, head):
@@ -348,10 +349,10 @@ def freshness(entry):
     if entry.get("files") is None:
         return {"freshness": "unknown", "reason": entry.get("git_error") or "no Git state saved"}
     root = pathlib.Path(entry["worktree"])
+    if not _is_own_checkout(root):  # removed, or never was one
+        return {"freshness": "worktree missing", "reason": f"{root} is not a checkout of this project (any more)"}
     if not root.is_dir():
         return {"freshness": "worktree missing", "reason": f"{root} no longer exists"}
-    if not _is_own_checkout(root):
-        return {"freshness": "unknown", "reason": f"{root} is not a checkout of this project"}
     state, blobs = _read_checkout(root)
     if blobs is None:
         return {"freshness": "unknown", "reason": state.get("reason") or f"Git cannot read {root}"}
