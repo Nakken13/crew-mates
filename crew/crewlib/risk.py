@@ -61,6 +61,13 @@ def parse_zones(text):
     return {"paths": [q for q in quoted if q], "words": _words(re.sub(r"`[^`]*`", " ", value))}
 
 
+def project_zones():
+    """`parse_zones` of the project's TESTS_POLICY.md."""
+    hook = crewlib._hook()
+    return parse_zones(next((t for root in (hook.ROOT, hook.MAIN_ROOT)
+                             if (t := hook._read_task(root / "crew" / "CLAUDE_CONTEXT" / "TESTS_POLICY.md"))), ""))
+
+
 def _in_zone(path, zone):
     """`zone`: folder, file or glob from the root; a bare name (`pricing.py`) matches in any folder."""
     hook = crewlib._hook()
@@ -356,9 +363,7 @@ def review(changes, size, get_diff, task, text):
     if changes is None:
         out = {"level": "R2", "depth": size, "reasons": ["no-git: diff unavailable"]}
     else:
-        policy = next((t for root in (hook.ROOT, hook.MAIN_ROOT)
-                       if (t := hook._read_task(root / "crew" / "CLAUDE_CONTEXT" / "TESTS_POLICY.md"))), "")
-        zones = parse_zones(policy)
+        zones = project_zones()
         try:
             lines, notes = added_lines(get_diff, changes)
             out = assess(changes, lines, zones)

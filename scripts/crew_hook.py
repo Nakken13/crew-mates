@@ -412,6 +412,15 @@ def _record_events(rows):
         pass
 
 
+def _record_route(task, advice, session):
+    """Advice of crewlib/route.py, kept to be compared with what was used. Never raises: it may be lost."""
+    try:
+        if session:
+            _crewlib("route").record(task, advice, session)
+    except Exception:
+        pass
+
+
 def _batch_of(slug, sections):
     section = find_section_for(slug, sections)
     return _batch_key(section["header"]) if section else None
@@ -760,6 +769,24 @@ def load_sections():
     Used by both the Stop hook (main) and the PreToolUse guard
     (gate_pretooluse) — single source to avoid duplication."""
     return slugs_by_batch_section(BATCH_FILE.read_text(encoding="utf-8")) if BATCH_FILE.exists() else []
+
+
+def _batch_section(name):
+    """Batch section of a task. In a worktree CLAUDE_BATCH.md may be absent (ignored by Git) or older than the task:
+    the main checkout's is then read."""
+    section = find_section_for(name, load_sections())
+    if section is None and ROOT != MAIN_ROOT:
+        section = find_section_for(name, slugs_by_batch_section(_read_task(MAIN_ROOT / "crew" / "CLAUDE_BATCH.md")))
+    return section
+
+
+def _task_zone(name, text):
+    """Paths of the `Zone :` line of a task, else of its batch."""
+    zone = _zone_paths(_zone_raw(text))
+    if not zone:
+        section = _batch_section(name)
+        zone = section["zone_paths"] if section else ()
+    return sorted(zone)
 
 
 def check_batch_collisions(started, sections, locks, session_id):
@@ -3104,6 +3131,7 @@ _BOOKKEEPING_RE = re.compile(
     r"|^crew/CLAUDE_CONTEXT/(HISTOR(Y|IQUE)(_ARCHIVE)?|TASK_CHANGELOG|CHANGELOG_TACHES|BATCH_LOCKS)\.md$|(^|/)INDEX\.md$")
 _LOCKFILE_RE = re.compile(r"(^|/)[^/]*(-lock\.json|\.lock|\.lockb|\.sum)$")  # generated: never counted as code
 _SIZE_RANK = {"quick": 0, "standard": 1, "deep": 2}
+_SIZE_RISK = {"quick": "R1", "standard": "R2", "deep": "R4"}  # risk level a size stands for
 _CODE_EXT = {".py", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".sh", ".ps1", ".go", ".rs", ".java", ".kt", ".swift",
              ".rb", ".php", ".c", ".h", ".cpp", ".cs", ".sql", ".css", ".scss", ".html", ".vue", ".svelte", ".json",
              ".yml", ".yaml", ".toml", ".dart", ".lua"}
@@ -3244,15 +3272,34 @@ def _close_evidence(contracts, level, size, text):
     try:
         if contracts is None:
             raise ImportError("crewlib/contracts.py is missing")
-        return contracts.evaluate(text, level or {"quick": "R1", "standard": "R2", "deep": "R4"}[size])
+        return contracts.evaluate(text, level or _SIZE_RISK[size])
     except Exception as e:
         return {"required": [], "missing": [], "failed": [], "blocking": False,
                 "warnings": [f"evidence not checked: {type(e).__name__}: {e}"]}
 
 
+def _close_route(route, level, size, name, text):
+    """Reviewer's model and effort (module crewlib/route.py), None when `size` asks for no subagent. The size counts
+    as much as the risk: it may be deep for another reason. Without advice these keys are absent, the size table of the
+    skill then applies."""
+    try:
+        if route is None:
+            raise ImportError("crewlib/route.py is missing")
+        treated = level if level and size == "quick" else max(level or "R0", _SIZE_RISK[size])
+        advice = route.advise("review", treated, name, text=text)
+        why = [f"size {size}: treated as {treated}"] if treated != level else []
+        if advice["strategy"] != "subagent":  # the lines of the task have nothing to apply to
+            return {"review_model": None, "review_effort": None, "review_source": "advice", "review_why": [*why, advice["why"][0]]}
+        return {"review_model": advice["model"], "review_effort": advice["effort"], "review_source": advice["source"],
+                "review_why": [*why, *advice["why"]]}
+    except Exception as e:
+        return {"review_why": [f"model not advised, use the size table: {type(e).__name__}: {e}"]}
+
+
 def close_pre(slug, base=None):
     """Read-only facts for /crew-close-task steps 2-4: unticked actions, size FLOOR
-    (quick/standard/deep, the model may raise it, never lower it), risk, evidence, zone cross-check, reviewer agent.
+    (quick/standard/deep, the model may raise it, never lower it), risk, evidence, zone cross-check, reviewer agent
+    and its model.
     `base`: explicit diff base (a batch branch carries earlier tasks' commits; default = merge-base with main)."""
     name = slug if slug.endswith(".md") else slug + ".md"
     path = _find_current_task(name)
@@ -3260,10 +3307,7 @@ def close_pre(slug, base=None):
         return {"ok": False, "error": f"no task {name} in crew/CURRENT_TASKS"}
     text = path.read_text(encoding="utf-8", errors="replace")
     unticked = [m.group(1).strip() for m in re.finditer(r"^\s*[-*]\s*\[ \]\s*(.+?)\s*$", text, re.MULTILINE)]
-    zone = sorted(_zone_paths(_zone_raw(text)))
-    if not zone:
-        sec = find_section_for(name, load_sections())
-        zone = sorted(sec["zone_paths"]) if sec else []
+    zone = _task_zone(name, text)
     explicit = bool(base)
     if explicit:  # also fails outside a git repo
         sha = "" if base.startswith("-") else (_git_out("rev-parse", "--verify", "-q", "--end-of-options", base + "^{commit}") or "").strip()
@@ -3296,7 +3340,8 @@ def close_pre(slug, base=None):
             "reasons": reasons, "risk": risk["level"], "risk_reasons": risk["reasons"],
             "evidence": _close_evidence(_crewlib("contracts"), risk["level"], size, text),
             "base": base, "zone": zone, "files_in_zone": in_zone,
-            "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir())}
+            "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir()),
+            **_close_route(_crewlib("route"), risk["level"], size, name, text)}
 
 
 def _git_run(cwd, *args):
@@ -3380,7 +3425,13 @@ def close_cli(argv):
     phase = opts.get("phase")
     if len(pos) != 1 or phase not in ("pre", "post"):
         return {"ok": False, "error": "usage: close <task-slug> --phase pre [--base <ref>] | --phase post"}
-    return close_pre(pos[0], opts.get("base")) if phase == "pre" else close_post(pos[0])
+    if phase == "post":
+        return close_post(pos[0])
+    out = close_pre(pos[0], opts.get("base"))
+    if "review_model" in out:
+        advice = {k: out[f"review_{k}"] for k in ("model", "effort", "source")}
+        _record_route(out["task"], {"phase": "review", "risk": out["risk"], **advice}, os.environ.get("CLAUDE_CODE_SESSION_ID"))
+    return out
 
 
 def _zone_collision(section, slug, locks, session_id, sections):
@@ -3482,6 +3533,18 @@ def _remove_worktree(worktree, branch=None):
             subprocess.run(["git", *cmd], cwd=str(ROOT), capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
 
 
+def _start_route(slug, session_id, worktree):
+    """Advice for the implementation (module crewlib/route.py), None if there is none. Never fails a start.
+    The task is read in the worktree first: when it is tracked, only that copy is up to date."""
+    try:
+        text = _read_task(pathlib.Path(worktree) / "crew" / "CURRENT_TASKS" / slug)
+        advice = _crewlib("route").advise("implement", None, slug, text=text or None)
+    except Exception:
+        return None
+    _record_route(slug, advice, session_id)
+    return advice
+
+
 def start_task(slug, session_id=None):
     """`crew_hook.py start <task>`: the whole /crew-start lock + claim + worktree + move in one call.
     Under LocksMutex (never through the PreToolUse pre-filter, a `git mv` run here does not
@@ -3489,7 +3552,7 @@ def start_task(slug, session_id=None):
     then the remote claim (opt-in), the worktree (reuse or create), and the TODO -> CURRENT_TASKS move.
     Resume (already in CURRENT_TASKS) = lock/claim refresh + worktree, no move. Any refusal undoes what
     this call added (never what a resumed session already owned).
-    JSON: {ok, task, action, batch, worktree, worktree_reused, branch, claimed, warnings[], rename_hint}
+    JSON: {ok, task, action, batch, worktree, worktree_reused, branch, claimed, warnings[], rename_hint, route}
     or {ok: false, reason}."""
     slug = slug if slug.endswith(".md") else slug + ".md"
     if not _claims_valid_slug(slug):
@@ -3556,7 +3619,7 @@ def start_task(slug, session_id=None):
     _record_events(lambda: [("resume" if resumed else "start", slug, session_id, _batch_key(section["header"]))])
     return {"ok": True, "task": slug, "action": "resume" if resume else "start",
             "batch": _batch_key(section["header"]), "worktree": wt, "worktree_reused": reused, "branch": branch,
-            "claimed": claimed, "warnings": warnings,
+            "claimed": claimed, "warnings": warnings, "route": _start_route(slug, session_id, wt),
             "rename_hint": None if resume else f"/rename {slug[:-3]}"}
 
 
