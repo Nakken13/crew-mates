@@ -291,6 +291,10 @@ def test_a_note_that_looks_like_a_secret_is_refused_by_name(plain):
     assert secret not in json.dumps([out, _saved(plain)])
 
 
+def test_a_password_without_user_name_in_an_url():
+    assert checkpoint.secret_in("redis://:" + "hunter2@cache/0") == "url-credentials"
+
+
 @pytest.mark.parametrize("text", [
     "aws_secret_access_key = wJalrXUtnFEMI/" + "K7MDENG/bPxRfiCYEXAMPLEKEY", "SECRET_KEY=abc123" + "def456", "PRIVATE_KEY=abc123" + "def456",
     '{"api-key": "abc123' + 'def456"}', "password=" + "correcthorse",
@@ -440,6 +444,37 @@ def test_saved_commit_gone(repo):
     path.write_text(json.dumps(data), encoding="utf-8")
     out = _show()
     assert out["freshness"] == "stale" and "1111111" in out["reason"]
+
+
+@pytest.mark.parametrize("head", ["--output=stolen", "HEAD", "1" * 39, 5])
+def test_a_forged_commit_id_is_unreadable(plain, head):
+    entry = {"at": 1, "notes": {}, "worktree": str(plain), "head": head, "files": {}}
+    _write(plain, "crew/.local/checkpoints/t.json", json.dumps({"checkpoints": [entry]}))
+    out = _show()
+    assert out["ok"] is False and "unreadable" in out["error"]
+
+
+def test_git_never_runs_in_a_folder_that_is_not_a_checkout_of_the_project(repo, monkeypatch):
+    _save(repo)
+    data = _saved(repo)
+    _write(repo, "vendor/x.txt", "x")
+    ran = []
+    monkeypatch.setattr(checkpoint.gitstate, "_git", lambda cwd, *a, **k: ran.append(cwd))
+    for folder in (repo / "vendor", repo.parent):
+        data["checkpoints"][0]["worktree"] = str(folder)
+        _write(repo, "crew/.local/checkpoints/t.json", json.dumps(data))
+        out = _show()
+        assert out["freshness"] == "unknown" and "not a checkout" in out["reason"]
+    assert ran == []
+
+
+def test_a_worktree_no_session_holds_is_still_a_checkout(repo):
+    wt = (repo.parent / "wt é").resolve()
+    _git(repo, "worktree", "add", "-q", "-b", "x", str(wt))
+    h.save_locks({"sessions": {"s": {"tasks": ["t.md"], "worktree": "../wt é"}}})
+    _save(repo)
+    h.save_locks({"sessions": {}})
+    assert _show()["freshness"] == "fresh"
 
 
 def test_branch_mismatch(repo):

@@ -44,6 +44,7 @@ _BOOKKEEPING_RE = re.compile(
     r"^crew/(CLAUDE_BATCH\.md$|\.local/|(CURRENT_TASKS|PAUSED|TODO|PROBLEMS|ICEBOX|TESTS)/"
     r"|CLAUDE_CONTEXT/(\.|crew_|BATCH_LOCKS|HISTOR|TASK_CHANGELOG|CHANGELOG_TACHES|TESTS_DONE/))")
 _ACTION_RE = re.compile(r"^\s*[-*] \[([ xX])\]\s+(.+)$")
+_COMMIT_RE = re.compile(r"[0-9a-f]{40}([0-9a-f]{24})?")
 _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _SECRETS = [(name, re.compile(pattern)) for name, pattern in (
     ("private-key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
@@ -53,7 +54,7 @@ _SECRETS = [(name, re.compile(pattern)) for name, pattern in (
     ("slack-token", r"\bxox[a-z]-[\w-]{10,}"),
     ("google-key", r"\bAIza[\w-]{35}"),
     ("jwt", r"\beyJ[\w-]{8,}\.eyJ[\w-]{8,}\."),
-    ("url-credentials", r"://[^\s/:@]+:[^\s/@]+@"),
+    ("url-credentials", r"://[^\s/:@]*:[^\s/@]+@"),
     ("gitlab-token", r"\bglpat-[\w-]{16,}"),
     ("npm-token", r"\bnpm_[A-Za-z0-9]{30,}"),
     ("bearer-token", r"(?i)\bbearer\s+(?=\S*\d)[\w.~+/-]{16,}"),
@@ -238,7 +239,7 @@ def _load(slug):
         data = json.loads((_folder() / f"{slug}.json").read_bytes().decode("utf-8"))
         entries = data["checkpoints"]
         if all(isinstance(e["notes"], dict) and isinstance(e["at"], (int, float)) and isinstance(e["worktree"], str)
-               for e in entries):
+               and (e.get("head") is None or _COMMIT_RE.fullmatch(e["head"])) for e in entries):
             return entries
     except FileNotFoundError:
         return []
@@ -312,6 +313,19 @@ def save(slug, notes_source=None):
 
 # --- freshness --------------------------------------------------------------
 
+def _is_own_checkout(root):
+    """`root` is a checkout of this project. Git runs programs named in a repository's configuration:
+    never start it in a folder just because a file says so. Read without starting Git."""
+    roots = _roots()
+    top = next((p for p in (roots[-1], *roots[-1].parents) if (p / ".git").exists()), roots[-1])
+    known = set(roots)
+    for link in (top / ".git" / "worktrees").glob("*/gitdir"):
+        with contextlib.suppress(OSError, ValueError):
+            worktree = (link.parent / link.read_text(encoding="utf-8").strip()).resolve().parent
+            known |= {worktree, worktree / roots[-1].relative_to(top)}
+    return root.resolve() in known
+
+
 def _committed_since(root, head):
     """{path: blob id at `head`, None if absent} of the files that differ between it and HEAD, None
     when that commit is gone."""
@@ -336,6 +350,8 @@ def freshness(entry):
     root = pathlib.Path(entry["worktree"])
     if not root.is_dir():
         return {"freshness": "worktree missing", "reason": f"{root} no longer exists"}
+    if not _is_own_checkout(root):
+        return {"freshness": "unknown", "reason": f"{root} is not a checkout of this project"}
     state, blobs = _read_checkout(root)
     if blobs is None:
         return {"freshness": "unknown", "reason": state.get("reason") or f"Git cannot read {root}"}
