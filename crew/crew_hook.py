@@ -3220,6 +3220,18 @@ def _find_current_task(name):
     return None
 
 
+def _close_risk(risk, changes, size, get_diff, name, text):
+    """Risk level and what it raises. `risk`: module crewlib/risk.py; without it (None), or if it fails, the
+    size rules alone decide, as before it existed, and the reason says so."""
+    try:
+        if risk is None:
+            raise ImportError("crewlib/risk.py is missing")
+        return risk.review(changes, size, get_diff, name, text)
+    except Exception as e:
+        return {"level": None, "depth": None, "raised": [], "reasons": [
+            f"risk not assessed, size rules only: {type(e).__name__}: {e}"]}
+
+
 def close_pre(slug, base=None):
     """Read-only facts for /crew-close-task steps 2-4: unticked actions, size FLOOR
     (quick/standard/deep, the model may raise it, never lower it), zone cross-check, reviewer agent.
@@ -3242,6 +3254,11 @@ def close_pre(slug, base=None):
         base = sha
     else:
         base = _close_base()
+    risk_module = _crewlib("risk")
+    try:
+        get_diff = risk_module.start_diff(base)
+    except Exception:
+        get_diff = None  # `review` says that the content was not read
     changes = _close_changes(base)
     if changes is None:
         size, code_lines, files, reasons = "standard", 0, [], ["no-git: diff unavailable, standard floor"]
@@ -3251,10 +3268,15 @@ def close_pre(slug, base=None):
             reasons.append("no-base: no main/master branch, diff = uncommitted work against HEAD")
         elif not explicit and base == (_git_out("rev-parse", "HEAD") or "").strip():
             reasons.append("base == HEAD: work committed on the base branch is not seen, rerun with --base <ref>")
+    risk = _close_risk(risk_module, changes, size, get_diff, name, text)
+    if risk["raised"]:
+        size = risk["depth"]
+        reasons += risk["raised"]
     in_zone = [f for f in files if any(_path_overlaps(f, z) for z in zone)]
     outside = [f for f in files if f not in in_zone] if zone else []
     return {"ok": True, "task": name, "unticked": unticked, "size": size, "code_lines": code_lines,
-            "reasons": reasons, "base": base, "zone": zone, "files_in_zone": in_zone,
+            "reasons": reasons, "risk": risk["level"], "risk_reasons": risk["reasons"],
+            "base": base, "zone": zone, "files_in_zone": in_zone,
             "files_outside_zone": outside, "reviewer": _reviewer_agent(ROOT, _plugin_agents_dir())}
 
 
