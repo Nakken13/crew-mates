@@ -5,6 +5,7 @@ A fixed number of Git commands, whatever the number of branches and worktrees. P
 relative to `root` (the project root by default, which may be below the Git root) and use `/`.
 Never raises: without a usable Git checkout, `blobs()` is None and `snapshot()` has `ok: False`.
 """
+import concurrent.futures
 import os
 import pathlib
 import stat
@@ -14,14 +15,16 @@ import crewlib
 
 TIMEOUT_SEC = 60
 HASH_ATTEMPTS = 10
+MAX_ARGUMENTS = 20000  # characters; Windows refuses a command line above 32767
 
 
 def _git(cwd, *args, stdin=None):
     """CompletedProcess (bytes) of a git command, None when it could not run."""
     feed = {"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_PATHSPECS")}  # they change what a path means
     try:  # optional locks off: a report never rewrites the index
         return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, timeout=TIMEOUT_SEC,
-                              env={**os.environ, "GIT_OPTIONAL_LOCKS": "0"}, **feed)
+                              env={**env, "GIT_OPTIONAL_LOCKS": "0"}, **feed)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
 
@@ -78,17 +81,22 @@ def _hash_files(top, paths):
     return ids
 
 
-def blobs(root=None):
+def blobs(root=None, paths=None):
     """{path: blob id} of the files present in the checkout: ids of the index, then dirty and
     untracked non-ignored files hashed as Git would store them. Left out: submodules, symlinks
-    changed since the index, files Git cannot hash. None when unavailable."""
+    changed since the index, files Git cannot hash. None when unavailable.
+    `paths`: the only files wanted, which is faster (others may be returned too)."""
     root = pathlib.Path(root or crewlib.project_root())
-    where = _location(root)
-    if where is None:
-        return None
-    index = _out(root, "ls-files", "-s", "-t", "-z")
-    changed = _out(root, "ls-files", "-m", "-o", "--exclude-standard", "-z")
-    if index is None or changed is None:
+    if paths is not None and not paths:
+        return {}
+    only = ["--", *paths] if paths and sum(map(len, paths)) + len(paths) < MAX_ARGUMENTS else []
+    listing = (root, "--literal-pathspecs", "ls-files", "-z")
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:  # Git is slow to start on Windows
+        where = pool.submit(_location, root)
+        index = pool.submit(_out, *listing, "-s", "-t", *only)
+        changed = _out(*listing, "-m", "-o", "--exclude-standard", *only)
+        where, index = where.result(), index.result()
+    if where is None or index is None or changed is None:
         return None
     top, prefix = where
     view, dirty = {}, {os.fsdecode(p) for p in changed.split(b"\0") if p}

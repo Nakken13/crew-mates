@@ -70,6 +70,10 @@ _NOT_A_VALUE_RE = re.compile(rf"{_NAME}(?:\.{_NAME})+|{_NAME}(?:\.{_NAME})*[(\[]
 class _Refused(ValueError):
     """Invalid input, told to the caller."""
 
+    def __init__(self, message, **details):
+        super().__init__(message)
+        self.details = details
+
 
 def _is_assigned_secret(match):
     word, sign, value = match.group("word", "sign", "value")
@@ -200,20 +204,26 @@ def _git_part(root):
 
 # --- notes ------------------------------------------------------------------
 
-def _read_notes(source):
-    """{key: [items]} of the JSON given by the model. Raises `_Refused`."""
+def read_object(source, keys, what):
+    """JSON object given by the model in a file, or stdin for `-`, with no other key than `keys`.
+    Raises `_Refused`, with a message that never quotes the content."""
     try:
         data = sys.stdin.buffer.read() if source == "-" else pathlib.Path(source).read_bytes()
-        notes = json.loads(data.decode("utf-8-sig"))
+        given = json.loads(data.decode("utf-8-sig"))
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Refused(f"notes unreadable: {type(exc).__name__}") from None  # never quotes the content
-    if not isinstance(notes, dict):
-        raise _Refused("notes must be a JSON object")
-    unknown = sorted(set(notes) - set(NOTE_KEYS))
+        raise _Refused(f"{what} unreadable: {type(exc).__name__}") from None
+    if not isinstance(given, dict):
+        raise _Refused(f"{what} must be a JSON object")
+    unknown = sorted(set(given) - set(keys))
     if unknown:
         name = "(hidden)" if secret_in(unknown[0]) else unknown[0][:40]
-        raise _Refused(f"unknown key in notes: {name} (known: {', '.join(NOTE_KEYS)})")
-    clean = {}
+        raise _Refused(f"unknown key in {what}: {name} (known: {', '.join(keys)})")
+    return given
+
+
+def _read_notes(source):
+    """{key: [items]} of the notes. Raises `_Refused`."""
+    notes, clean = read_object(source, NOTE_KEYS, "notes"), {}
     for key, value in notes.items():
         items = [value] if isinstance(value, str) else value
         if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
@@ -255,15 +265,20 @@ def _load(slug):
     raise _Refused(f"checkpoint of {slug} unreadable")
 
 
-def _write(slug, entries):
-    path = _folder() / f"{slug}.json"
+def replace_file(path, data):
+    """Atomic write of `data` (bytes)."""
     tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     try:
-        tmp.write_text(json.dumps({"version": 1, "checkpoints": entries}, indent=1), encoding="utf-8")
+        tmp.write_bytes(data)
         store._retry(lambda: os.replace(tmp, path), store.IN_USE_WAIT_SEC)
     finally:
         with contextlib.suppress(OSError):
             tmp.unlink(missing_ok=True)
+
+
+def _write(slug, entries):
+    path = _folder() / f"{slug}.json"
+    replace_file(path, json.dumps({"version": 1, "checkpoints": entries}, indent=1).encode("utf-8"))
     return path
 
 
