@@ -94,6 +94,18 @@ def test_an_unknown_value_is_the_default_and_one_warning(project):
     assert "review_floor" in warnings[0] and "none" in warnings[0] and "quick, standard, deep" in warnings[0]
 
 
+@pytest.mark.parametrize("written, value, warned", [
+    ("", "on", False), ("ON", "on", False), ("yes", "on", False), ("oui", "on", False), ("off # why", "off", False),
+    ("false", "off", False), ("non", "off", False), ("of", "off", True), ("maybe", "off", True),
+])
+def test_a_typo_never_turns_telemetry_on(project, written, value, warned):
+    """Same reading as the collector (telemetry.py): a privacy setting is not ignored because of a typo."""
+    _config(project, f"telemetry : {written}\n")
+    assert config.get("telemetry") == value
+    warnings = config.resolve()[1]
+    assert len(warnings) == warned and all("taken as off" in w for w in warnings)
+
+
 def test_a_file_that_is_not_utf8_is_still_read(project):
     path = _config(project, "")
     path.write_bytes("# réglages\nreview_floor : deep\n".encode("latin-1"))

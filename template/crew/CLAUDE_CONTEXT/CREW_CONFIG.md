@@ -24,7 +24,8 @@ custom refs, uncomment to fall back to a dedicated branch:
 ## Optional features
 
 A missing line means the default, shown here. A task can override a value with
-the same line in its own file. An unknown value is ignored.
+the same line in its own file. An unknown value is ignored,
+except for `telemetry`, which it turns off.
 
 Minimum review depth at closure (`quick`, `standard`, `deep`). It can only add
 checks: a change the engine judges risky keeps its deeper review:

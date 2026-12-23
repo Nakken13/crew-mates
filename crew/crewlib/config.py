@@ -4,7 +4,8 @@
 `key : value` lines of `crew/CLAUDE_CONTEXT/CREW_CONFIG.md`, the file and syntax of the remote
 claims settings. Precedence: line in the task file, project file, default. `/crew-update` never
 rewrites that file, so a missing key is normal and means the default. Read-only, never raises
-for what a file contains: an unusable line counts as absent and gives a warning (shown by `doctor`).
+for what a file contains: a line with an unknown value counts as absent and gives a warning (shown by
+`doctor`). Exception: such a line turns `telemetry` off, a privacy setting is not ignored because of a typo.
 
     config.get("telemetry")                    # "on"
     config.get("review_floor", "my-task.md")   # the task's own line first
@@ -20,6 +21,7 @@ SETTINGS = {
     "context_manifest": ("auto", "off"),
     "telemetry": ("on", "off"),
 }
+SYNONYMS = {**dict.fromkeys(("true", "1", "yes", "oui"), "on"), **dict.fromkeys(("false", "0", "no", "non"), "off")}
 TASK_FOLDERS = ("CURRENT_TASKS", "TODO", "PAUSED")
 
 _LINE_RE = re.compile(r"\s*([A-Za-z_][\w-]*)\s*[:=]\s*(.*?)\s*")  # line syntax of `_claims_config` (crew_hook.py)
@@ -62,13 +64,17 @@ def resolve(task=None):
             warnings.append(f"{path.name} cannot be read, ignored: {exc}")
             continue
         for key, accepted in SETTINGS.items():
-            value = lines.get(key)
-            if value is None:
+            written = lines.get(key, "").split("#")[0].strip()
+            value = SYNONYMS.get(written.lower(), written.lower())
+            if not value:
                 continue
-            if value.lower() not in accepted:
-                warnings.append(f"{path.name}: `{key} : {value}` ignored, accepted values: {', '.join(accepted)}")
-            else:
-                settings[key] = {"value": value.lower(), "origin": origin}
+            if value not in accepted:
+                result = "taken as off" if key == "telemetry" else "ignored"
+                warnings.append(f"{path.name}: `{key} : {written}` {result}, accepted values: {', '.join(accepted)}")
+                if key != "telemetry":
+                    continue
+                value = "off"
+            settings[key] = {"value": value, "origin": origin}
     return settings, warnings
 
 
