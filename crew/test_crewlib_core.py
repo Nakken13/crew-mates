@@ -105,6 +105,13 @@ def test_dict_without_ok_exits_0(engine):
     assert _run(engine, "report")[:2] == (0, {"n": 1})
 
 
+def test_a_module_that_ran_a_program_gives_its_exit_status_and_no_json(engine):
+    _module(engine, "wrap", "def cli(argv):\n    return {'ok': False, 'exit_code': 130}\n")
+    p = subprocess.run([sys.executable, str(engine / "crew_tools.py"), "wrap"], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=60)
+    assert (p.returncode, p.stdout) == (130, b"")
+
+
 def test_module_prints_never_corrupt_the_json(engine):
     _module(engine, "noisy", "def cli(argv):\n    print('debug')\n    return {'n': 1}\n")
     code, out, err = _run(engine, "noisy")
