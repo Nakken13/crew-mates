@@ -24,7 +24,7 @@ Tasks live as Markdown files, every new session knows what is in progress, and a
 crew-mates is a plugin for [Claude Code](https://github.com/anthropics/claude-code). It gives your project a small, plain-text task system (a `crew/` folder of Markdown files) and the guard rails you need once you run more than one Claude Code session at a time.
 
 - **A crew of 7 specialist agents** you can consult in parallel, plus parallel sessions that work in separate git worktrees.
-- **No server, no database, no account.** Tasks are files you can `diff` and review in a pull request.
+- **No server, no database to install, no account.** Tasks are files you can `diff` and review in a pull request.
 - **Install in one command, working in five minutes.**
 - **Free and MIT licensed.**
 
@@ -211,10 +211,11 @@ Plenty of scaffolds give you a prompt template and a folder layout. crew-mates t
 | 🧩 `component-libraries` skill | Lets the designer pick real components from six free libraries and look at them in a sandbox before recommending, with rules against generic "AI slop". |
 | 🪝 `crew_hook.py` | One file, three hooks: the `PreToolUse` gate, the `SessionStart` digest, the `Stop` sync. |
 | 🪝 `spec_to_task_hook.py` | Runs asynchronously on file writes, keeping specs and tasks in sync. |
+| 🧰 `crew_tools.py` + `crewlib/` | On-demand local tools: usage, planner, checkpoints, index, `doctor`. |
 | 🎛️ `hooks/register.ts` + `hooks/mods/*` | The 12 zero-token UI mods. |
 | 📖 `CLAUDE.md` / `AGENTS.md` | Skill routing and context-efficiency rules, wired into Claude Code from day one. |
 
-Everything is plain Markdown, JSON state and dependency-free code: readable, greppable, diffable in a normal PR review.
+Everything is plain Markdown, JSON state and dependency-free code: readable, greppable, diffable in a normal PR review. Only the usage history is not: it sits in a local SQLite file that Git ignores.
 
 <br>
 
@@ -504,7 +505,7 @@ Run each batch in its own worktree and let the gate do its job: when a task move
 A task is a Markdown file and its state is the folder it is in. Finished work goes to `crew/CLAUDE_CONTEXT/HISTORY.md`, and a `SessionStart` hook injects a digest of what is in progress.
 
 **Does it need a server or a database?**
-No. The hooks are stdlib-only Python scripts and the state is Markdown and JSON in your repo. The web dashboard is optional and listens on `127.0.0.1` only.
+No server, and no database to install. The hooks are stdlib-only Python scripts, the task state is Markdown and JSON in your repo, and usage history goes to a local SQLite file (`crew/.local/crew.db`, ignored by Git) that you can delete. The web dashboard is optional and listens on `127.0.0.1` only.
 
 **Does it send my code anywhere?**
 No. The hooks and mods only work with local files and session telemetry, and the mods spend zero LLM tokens. The one network action is optional team mode, which pushes a git ref to your own remote.
