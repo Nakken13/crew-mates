@@ -5,6 +5,7 @@ only whitelisted subcommands, and never fail silently (always exit 0, errors as 
 `CREW_ERROR:` line the model sees)."""
 import importlib.util
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -217,3 +218,55 @@ def test_no_other_skill_text_is_an_injection():
         skill = md.parent.name
         lines = [l for l in md.read_text(encoding="utf-8").splitlines() if re.search(r"(^|\s)!`", l)]
         assert len(lines) == (1 if skill in INJECTING_SKILLS and md.name == "SKILL.md" else 0), md
+
+
+# --- /crew-start step 3: the start, then the brief, in one Bash call ---------
+
+def _bash():
+    """Git's own bash on Windows (`bash` may be the one of WSL there), None if there is none."""
+    if os.name != "nt":
+        return shutil.which("bash")
+    git = shutil.which("git")
+    found = (parent / "bin" / "bash.exe" for parent in pathlib.Path(git).resolve().parents) if git else ()
+    return next((str(p) for p in found if p.is_file()), None)
+
+
+def _step_3(tmp_path, start_code=0, brief=True, brief_code=0):
+    """(exit code, printed lines) of the block of the skill, with an engine that prints what it was asked."""
+    text = (REPO / ".claude" / "skills" / "crew-start" / "SKILL.md").read_text(encoding="utf-8")
+    blocks = [b for b in re.findall(r"```bash\n(.*?)```", text, re.DOTALL) if '"$HOOK" start <task>' in b]
+    assert len(blocks) == 1
+    engine = tmp_path / "engine é"
+    fake = "import os, sys\nprint(*sys.argv[1:], os.path.basename(os.environ['CLAUDE_PROJECT_DIR']))\nsys.exit({})\n"
+    _write(engine / "crew_hook.py", fake.format(start_code))
+    if brief:
+        _write(engine / "crew_tools.py", fake.format(brief_code))
+        _write(engine / "crewlib" / "brief.py", "")
+    script = f"ROOT='{(tmp_path / 'proj').as_posix()}'\nHOOK='{(engine / 'crew_hook.py').as_posix()}'\n" + blocks[0].replace("<task>", "t")
+    env = {**os.environ, "PATH": os.pathsep.join([str(pathlib.Path(sys.executable).parent), os.environ["PATH"]])}
+    out = subprocess.run([_bash(), "-c", script], capture_output=True, text=True, encoding="utf-8", env=env, stdin=subprocess.DEVNULL)
+    assert out.stderr == ""
+    return out.returncode, out.stdout.splitlines()
+
+
+needs_bash = pytest.mark.skipif(_bash() is None, reason="no bash")
+
+
+@needs_bash
+def test_the_start_and_the_brief_are_one_call(tmp_path):
+    assert _step_3(tmp_path) == (0, ["start t proj", "brief t proj"])
+
+
+@needs_bash
+def test_without_the_brief_module_the_start_works_as_before(tmp_path):
+    assert _step_3(tmp_path, brief=False) == (0, ["start t proj"])
+
+
+@needs_bash
+def test_a_refused_start_gives_no_brief(tmp_path):
+    assert _step_3(tmp_path, start_code=3) == (3, ["start t proj"])
+
+
+@needs_bash
+def test_a_failing_brief_does_not_fail_the_start(tmp_path):
+    assert _step_3(tmp_path, brief_code=1)[0] == 0
