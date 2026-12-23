@@ -69,10 +69,10 @@ def _code(exc):
 
 
 def _inode(path):
-    """Identity of the file now at `path`, None if there is none."""
+    """Identity of the file now at `path`, None if there is none or it cannot be reached."""
     try:
         return path.stat().st_ino
-    except FileNotFoundError:
+    except OSError:
         return None
 
 
@@ -208,8 +208,8 @@ class Store:
             if _code(exc) in _CORRUPT:
                 self.close()
                 self._start(corrupt=self._opened)
-                if self.replaced and self.ok:  # not replayed: an empty database is no answer
-                    self.reason = f"corrupt database set aside: {self.replaced}"
+                if self.ok:  # not replayed: an empty database is no answer
+                    self.reason = f"{exc}: database replaced by an empty one, call again"
             return None
         self.reason = None
         return result
@@ -367,25 +367,27 @@ def _pages(db):
 def _prune_rows(st, room):
     """Delete the rows past their retention, then the oldest ones until the database fits in
     `room()` bytes; when even that is not enough, those are kept. {table: rows deleted}."""
-    columns = {}
-    for (retention,) in st.read("SELECT retention FROM store_module") or []:
-        columns.update(json.loads(retention))
 
-    def delete(db, before, count):
-        for table, column in columns.items():
-            count[table] += db.execute(f"DELETE FROM {_quote(table)} WHERE {_quote(column)} < ?", (before,)).rowcount
+    def columns(db):  # read in each transaction: another session may have purged the store
+        return {table: column for (retention,) in db.execute("SELECT retention FROM store_module")
+                for table, column in json.loads(retention).items()}
+
+    def delete(db, until, count):
+        for table, column in columns(db).items():
+            count[table] += db.execute(f"DELETE FROM {_quote(table)} WHERE {_quote(column)} <= ?", (until,)).rowcount
 
     def fit(db, limit, count):
+        dates = " UNION ALL ".join(f"SELECT {_quote(c)} AS at FROM {_quote(t)} WHERE {_quote(c)} IS NOT NULL"
+                                   for t, c in columns(db).items())
         while (used := _pages(db)[0]) > limit:
-            ends = [db.execute(f"SELECT min({_quote(c)}), max({_quote(c)}) FROM {_quote(t)}").fetchone()
-                    for t, c in columns.items()]
-            ends = [e for e in ends if e[0] is not None]
-            if not ends:
+            total, newest = db.execute(f"SELECT count(*), max(at) FROM ({dates})").fetchone() if dates else (0, None)
+            # A share of the rows, never of the time span: rows are not spread evenly over time.
+            # Several rounds, each closer, but few: each one reads the whole tables under the write lock.
+            share = int(total * max(0.01, 0.8 * (used - limit) / used))
+            until = total and db.execute(f"SELECT at FROM ({dates}) ORDER BY at LIMIT 1 OFFSET ?", (share,)).fetchone()[0]
+            if not total or until >= newest:
                 raise _StillOver
-            oldest, newest = min(e[0] for e in ends), max(e[1] for e in ends)
-            # Most of the excess at once (each round reads the whole tables under the write lock), then finer.
-            step = 0.8 * (newest - oldest) * (used - limit) / used
-            delete(db, oldest + max(DAY_SEC, step), count)
+            delete(db, until, count)
 
     expired, extra = collections.Counter(), collections.Counter()
     if not st.write(lambda db: delete(db, time.time() - ROWS_DAYS * DAY_SEC, expired)):

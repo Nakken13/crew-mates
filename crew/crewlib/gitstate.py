@@ -91,14 +91,15 @@ def blobs(root=None):
     if index is None or changed is None:
         return None
     top, prefix = where
-    view = {}
+    view, dirty = {}, {os.fsdecode(p) for p in changed.split(b"\0") if p}
     for entry in filter(None, index.split(b"\0")):
         meta, path = entry.split(b"\t", 1)
         tag, mode, blob, stage = meta.decode("ascii").split()
-        # Not on disk (sparse checkout); submodule commit; conflict, listed as changed below.
-        if tag != "S" and mode != "160000" and stage == "0":
-            view[os.fsdecode(path)] = blob
-    dirty = {os.fsdecode(p) for p in changed.split(b"\0") if p}
+        path = os.fsdecode(path)
+        if tag == "S":  # skip-worktree: usually not on disk (sparse checkout), else Git ignores its edits
+            dirty.add(path)
+        elif mode != "160000" and stage == "0":  # submodule commit; conflict: already in `dirty`
+            view[path] = blob
     for path in dirty:
         view.pop(path, None)
     hashed = _hash_files(top, [prefix + p for p in sorted(dirty)])

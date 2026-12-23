@@ -144,6 +144,15 @@ def test_files_outside_a_sparse_checkout_are_left_out(repo):
     assert set(gitstate.blobs(repo)) == {"in/f"}
 
 
+def test_a_file_hidden_from_git_by_hand_is_seen_as_it_is_on_disk(repo):
+    """`update-index --skip-worktree` keeps local edits out of Git, the file is still there."""
+    _write(repo, "conf.py", b"old\n")
+    _commit(repo)
+    _git(repo, "update-index", "--skip-worktree", "conf.py")
+    _write(repo, "conf.py", b"local\n")
+    assert gitstate.blobs(repo) == {"conf.py": _git(repo, "hash-object", "conf.py")}
+
+
 def test_files_git_cannot_hash_do_not_cost_one_command_each(repo, monkeypatch):
     """A broken filter (LFS not installed...) fails on every file it covers."""
     _write(repo, ".gitattributes", b"*.bin filter=broken\n")
@@ -416,8 +425,24 @@ def test_corruption_met_during_use_is_repaired(project):
     with store.open(usage) as st:
         assert st.ok and st.replaced is None
         assert st.read("SELECT count(who) FROM usage WHERE who > ''") is None  # not "0 rows"
-        assert [st.replaced] == _aside(project) and st.replaced in st.reason
+        assert [st.replaced] == _aside(project) and "replaced" in st.reason
         assert _add(st, (1, "new")) and _who(st) == ["new"]
+
+
+def test_corruption_repaired_by_another_session_is_still_a_failure_with_a_reason(project, monkeypatch):
+    _damage_late_pages(project)
+    real = store._set_aside
+    with store.open(usage) as st:
+        def load(corrupt=None, first=[True], load=st._load):  # the other session wins the race
+            if corrupt and first:
+                first.pop()
+                st.close()
+                real(st.path)
+            return load(corrupt)
+        monkeypatch.setattr(st, "_load", load)
+        assert st.read("SELECT count(who) FROM usage WHERE who > ''") is None
+        assert st.replaced is None and "replaced" in st.reason
+        assert _add(st, (1, "new")) and st.reason is None
 
 
 def test_prune_reports_a_replaced_database(project):
@@ -460,6 +485,16 @@ def test_a_live_session_follows_a_replaced_database(project):
         assert _add(live, (3, "again"))
     with store.open(usage) as st:
         assert _who(st) == ["other", "live", "again"]
+
+
+@posix_only
+def test_a_live_session_survives_the_loss_of_the_folder(project):
+    with store.open(usage) as live:
+        assert _add(live, (1, "a"))
+        os.rename(project, project.with_name("moved"))
+        project.write_bytes(b"")
+        assert _add(live, (2, "b")) is False and live.reason
+        assert live.read("SELECT 1") is None
 
 
 @posix_only
@@ -684,6 +719,37 @@ def test_prune_does_not_hold_the_write_lock_for_one_scan_per_day(project, monkey
     assert out["ok"] and out["over_limit"] is False
     assert 0.45 < out["rows"]["usage"] / 17_000 < 0.6  # no more than needed
     assert len(rounds) < 15
+
+
+@pytest.mark.parametrize("ages", [
+    [165 + i / 320 for i in range(1600)] + [i / 10 for i in range(100)],  # busy at first, quiet since
+    [i / 10 for i in range(1700)] + [-20_000_000],                        # one date in milliseconds
+    [100] * 1700,                                                         # all at once
+], ids=["uneven", "wrong-date", "same-date"])
+def test_prune_deletes_no_more_than_needed_whatever_the_dates(project, monkeypatch, ages):
+    now = time.time()
+    _seed(*((now - age * DAY, "x" * 1000) for age in ages))
+    monkeypatch.setattr(store, "MAX_BYTES", int((project / "crew.db").stat().st_size * 0.85))
+    out = store.cli(["prune"])
+    if len(set(ages)) == 1:  # nothing older than the rest: all or none, so none
+        assert out["over_limit"] is True and out["rows"] == {}
+    else:
+        assert out["over_limit"] is False and 0.1 < out["rows"]["usage"] / len(ages) < 0.25
+
+
+def test_prune_of_a_store_purged_meanwhile_does_not_raise(project, monkeypatch):
+    _seed()
+    real = store._transaction
+    emptied = []
+
+    def transaction(db):  # the tables vanish between two steps of prune, as after a purge
+        if not emptied:
+            emptied.append(db.execute("DROP TABLE usage"))
+            db.execute("DELETE FROM store_module")
+        return real(db)
+    monkeypatch.setattr(store, "_transaction", transaction)
+    out = store.cli(["prune"])
+    assert out["ok"] is True and out["rows"] == {}
 
 
 def test_prune_keeps_the_rows_when_deleting_them_would_not_be_enough(project, monkeypatch):
