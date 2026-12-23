@@ -109,9 +109,10 @@ def _clean(token):
 
 
 def _expanded(raw):
-    # Each level of nested braces doubles the work: not expanded either.
-    nested = re.search(r"\{[^{}]*\{", raw)
-    if nested or math.prod(part.count(",") + 1 for part in raw.split("{")[1:]) > MAX_BRACES:
+    # The expansion recurses once per group, and each level of nested braces doubles its work.
+    groups = raw.split("{")[1:]
+    if (len(groups) > MAX_BRACES or re.search(r"\{[^{}]*\{", raw)
+            or math.prod(group.count(",") + 1 for group in groups) > MAX_BRACES):
         return [p for p in [_clean(raw)] if p]
     return [p for p in map(_clean, crewlib._hook()._expand_brace_glob(raw)) if p]
 
