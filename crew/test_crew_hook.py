@@ -13,6 +13,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import time
 
 import shutil
 import pytest
@@ -102,6 +103,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(h, "LOCKS_MUTEX", locks_mutex)
     monkeypatch.setattr(h, "MAIN_ROOT", root)
     monkeypatch.setattr(h, "IGNORED_FILE", ctx / "crew_ignored.json", raising=False)
+    monkeypatch.setattr(h, "CHECKPOINT_WAIT_SEC", 60, raising=False)  # a loaded machine must not make a test fail
     return root, dirs, ctx
 
 
@@ -1579,8 +1581,8 @@ def _put(dirs, folder, slug, body="# T\n- [ ] x\n"):
     (dirs[folder] / slug).write_text(body, encoding="utf-8")
 
 
-def _lock(ctx, sid, tasks):
-    data = {"sessions": {sid: {"batch": None, "tasks": tasks, "worktree": None, "branch": None,
+def _lock(ctx, sid, tasks, worktree=None):
+    data = {"sessions": {sid: {"batch": None, "tasks": tasks, "worktree": worktree, "branch": None,
                                "since": datetime.datetime.now().isoformat()}}}
     (ctx / "crew_lock.json").write_text(json.dumps(data), encoding="utf-8")
 
@@ -3517,3 +3519,366 @@ def test_integrate_sees_a_sibling_task_that_only_exists_in_the_other_checkout(in
     (wt / "crew" / "PAUSED" / "a2.md").write_text("# T\n", encoding="utf-8")  # only in the worktree
     r = h.close_post("a1.md")
     assert r["ok"] and r["integrated"] is False and r["remaining"] == ["a2.md"] and wt.is_dir()
+
+
+# --- checkpoints: PreCompact, 150k warning, digest, next-task (docs/v2, V2-17) ---
+
+CHECKPOINT_TASK = "# Parser\n\n- [x] Read the format.\n- [ ] Write the parser.\n- [ ] Document it.\n"
+
+
+def _checkpoint_path(root, slug="a1"):
+    return root / "crew" / ".local" / "checkpoints" / f"{slug}.json"
+
+
+def _save_checkpoint(root, slug="a1", age_sec=0, **notes):
+    """A checkpoint written by the real module, then aged and given its notes."""
+    from crewlib import checkpoint
+    assert checkpoint.save(slug)["saved"]
+    path = _checkpoint_path(root, slug)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["checkpoints"][0]["at"] -= age_sec
+    data["checkpoints"][0]["notes"] = notes
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _checkpoint_lines(digest):
+    return [line for line in digest.splitlines() if line.startswith("[checkpoint]")]
+
+
+def _run_precompact(monkeypatch, capsys, session_id="S1", **extra):
+    payload = {"hook_event_name": "PreCompact", "session_id": session_id, "trigger": "manual",
+               "custom_instructions": None, **extra}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    h.main()
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("trigger", ["manual", "auto"])
+def test_precompact_saves_a_checkpoint_and_asks_the_summary_to_keep_the_essentials(repo, monkeypatch, capsys, trigger):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    out = _run_precompact(monkeypatch, capsys, trigger=trigger)
+    saved = json.loads(_checkpoint_path(root).read_text(encoding="utf-8"))["checkpoints"][0]
+    assert saved["remaining"] == ["Write the parser.", "Document it."]
+    assert len(out.strip().splitlines()) == 1 and not out.startswith("{")  # plain text: added to the instructions
+    for word in ("a1", "decisions", "failed", "next step"):
+        assert word in out
+
+
+def test_precompact_without_a_task_creates_nothing(repo, monkeypatch, capsys):
+    root, dirs, ctx = repo
+    before = sorted(root.rglob("*"))
+    assert _run_precompact(monkeypatch, capsys) == ""
+    assert sorted(root.rglob("*")) == before
+
+
+def test_precompact_ignores_the_task_of_another_session(repo, monkeypatch, capsys):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S2", ["a1.md"])
+    assert _run_precompact(monkeypatch, capsys) == ""
+    assert not (root / "crew" / ".local").exists()
+
+
+def test_precompact_saves_every_task_the_session_holds(repo, monkeypatch, capsys):
+    root, dirs, ctx = repo
+    for slug in ("a1.md", "a2.md"):
+        _put(dirs, "CURRENT_TASKS", slug, CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md", "a2.md"])
+    out = _run_precompact(monkeypatch, capsys)
+    assert _checkpoint_path(root, "a1").is_file() and _checkpoint_path(root, "a2").is_file()
+    assert "a1" in out and "a2" in out
+
+
+def test_precompact_without_a_lock_does_not_guess_between_two_tasks(repo, monkeypatch, capsys):
+    root, dirs, ctx = repo
+    for slug in ("a1.md", "a2.md"):
+        _put(dirs, "CURRENT_TASKS", slug, CHECKPOINT_TASK)
+    assert _run_precompact(monkeypatch, capsys) == ""
+    assert not (root / "crew" / ".local").exists()
+
+
+def test_precompact_survives_a_worktree_removed_since(repo, monkeypatch, capsys):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"], worktree="../gone")
+    assert "a1" in _run_precompact(monkeypatch, capsys)
+    assert _checkpoint_path(root).is_file()
+
+
+def test_precompact_leaves_a_paused_task_alone(repo, monkeypatch, capsys):
+    """Its lock survives the pause, but the code no longer is what its checkpoint describes."""
+    root, dirs, ctx = repo
+    _put(dirs, "PAUSED", "a1.md", CHECKPOINT_TASK)
+    _put(dirs, "CURRENT_TASKS", "a2.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md", "a2.md"])
+    out = _run_precompact(monkeypatch, capsys)
+    assert "a2" in out and "a1" not in out
+    assert _checkpoint_path(root, "a2").is_file() and not _checkpoint_path(root, "a1").exists()
+
+
+@pytest.mark.parametrize("here, there, saved", [
+    ("TODO", "PAUSED", False), ("PAUSED", "CURRENT_TASKS", True), ("CURRENT_TASKS", "PAUSED", False)])
+def test_precompact_trusts_the_worktree_about_a_pause(repo, monkeypatch, capsys, here, there, saved):
+    root, dirs, ctx = repo
+    _put(dirs, here, "a1.md", CHECKPOINT_TASK)
+    (root / "wt" / "crew" / there).mkdir(parents=True)
+    (root / "wt" / "crew" / there / "a1.md").write_text(CHECKPOINT_TASK, encoding="utf-8")
+    _lock(ctx, "S1", ["a1.md"], worktree="wt")
+    _run_precompact(monkeypatch, capsys)
+    assert _checkpoint_path(root).exists() == saved
+
+
+def test_precompact_does_nothing_in_a_project_without_crew(repo, monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(h, "CREW", tmp_path / "absent")
+    monkeypatch.setattr(h, "_session_tasks", lambda *a: pytest.fail("looked for a task"), raising=False)
+    assert _run_precompact(monkeypatch, capsys) == ""
+
+
+def _precompact_process(root, patch):
+    """The hook as a real process, `patch` being run on the checkpoint module first: (result, seconds)."""
+    code = ("import runpy, sys, time; sys.path.insert(0, sys.argv[1]); import crewlib.checkpoint as c\n"
+            f"{patch}\nsys.argv = [sys.argv[1] + '/crew_hook.py']\nrunpy.run_path(sys.argv[0], run_name='__main__')")
+    payload = {"hook_event_name": "PreCompact", "session_id": "S1", "trigger": "auto"}
+    began = time.monotonic()
+    r = subprocess.run([sys.executable, "-c", code, str(pathlib.Path(h.__file__).resolve().parent)],
+                       input=json.dumps(payload), capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)})
+    return r, time.monotonic() - began
+
+
+def test_precompact_does_not_wait_for_a_stuck_git(repo):
+    """Threads of a pool are joined when Python exits: the hook must leave without them."""
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    r, seconds = _precompact_process(
+        root, "import concurrent.futures as f\n"
+              "def stuck(*a):\n    with f.ThreadPoolExecutor(1) as pool: pool.submit(time.sleep, 30).result()\n"
+              "c.save = stuck")
+    assert r.returncode == 0 and "next step" in r.stdout
+    assert seconds < 15  # 3 s of waiting, plus what a loaded machine adds; 30 s if it waited
+
+
+def test_precompact_failure_still_exits_0(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    r, _ = _precompact_process(root, "def broken(*a): raise OSError('disk full')\nc.save = broken")
+    assert (r.returncode, r.stderr) == (0, "")
+    assert "next step" in r.stdout
+
+
+def test_precompact_is_declared_in_the_plugin_hooks():
+    path = pathlib.Path(h.__file__).resolve().parent.parent / "hooks" / "hooks.json"
+    entry = json.loads(path.read_text(encoding="utf-8"))["hooks"]["PreCompact"][0]
+    assert "matcher" not in entry  # manual and automatic
+    assert "scripts/crew_hook.py" in entry["hooks"][0]["command"] and entry["hooks"][0]["timeout"] <= 5
+
+
+def test_digest_checkpoint_line_gives_age_state_and_next_action(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    _save_checkpoint(root, age_sec=3 * 3600, next_action=["Write\nparse()"])
+    lines = h.session_digest("S1").splitlines()
+    assert lines[2].startswith("[in progress] a1.md")
+    assert lines[1] == "[checkpoint] a1 — 3 h old, fresh — next: Write parse()"
+
+
+def test_digest_checkpoint_line_falls_back_to_the_first_remaining_action(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _save_checkpoint(root)
+    assert _checkpoint_lines(h.session_digest("S1")) == ["[checkpoint] a1 — 0 min old, fresh — next: Write the parser."]
+
+
+def test_digest_does_not_show_a_next_action_older_than_the_checkpoint(repo, monkeypatch, capsys):
+    """An automatic save repeats the notes of the previous one: they say nothing about the work done since."""
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    _save_checkpoint(root, next_action=["Write the parser, regex first"])
+    assert _checkpoint_lines(h.session_digest("S1"))[0].endswith("next: Write the parser, regex first")
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK.replace("- [ ] Write", "- [x] Write"))
+    _run_precompact(monkeypatch, capsys)
+    assert _checkpoint_lines(h.session_digest("S1")) == ["[checkpoint] a1 — 0 min old, fresh — next: Document it."]
+
+
+def test_digest_checkpoint_line_says_why_it_is_stale(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _save_checkpoint(root)
+    (root / "code.py").write_text("x = 1\n", encoding="utf-8")
+    assert "stale (files changed since)" in _checkpoint_lines(h.session_digest("S1"))[0]
+    (root / "code.py").unlink()
+    _git(root, "checkout", "-qb", "other")
+    assert "stale (branch mismatch: saved on " in _checkpoint_lines(h.session_digest("S1"))[0]
+
+
+def test_digest_has_no_checkpoint_line_without_one_or_when_damaged(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    assert _checkpoint_lines(h.session_digest("S1")) == []
+    assert not (root / "crew" / ".local").exists()
+    _save_checkpoint(root)
+    _checkpoint_path(root).write_text("{", encoding="utf-8")
+    assert _checkpoint_lines(h.session_digest("S1")) == []
+
+
+def test_digest_shows_only_the_newest_checkpoint_of_several_tasks(repo):
+    root, dirs, ctx = repo
+    for slug in ("a1.md", "a2.md"):
+        _put(dirs, "CURRENT_TASKS", slug, CHECKPOINT_TASK)
+        _save_checkpoint(root, slug[:-3])
+    old = time.time() - 9999
+    os.utime(_checkpoint_path(root, "a2"), (old, old))
+    lines = _checkpoint_lines(h.session_digest("S1"))
+    assert len(lines) == 1 and lines[0].startswith("[checkpoint] a1 ")
+
+
+def test_digest_with_a_checkpoint_stays_under_the_cap(repo):
+    root, dirs, ctx = repo
+    for i in range(20):  # as in test_digest_cap_truncates_and_keeps_head_sections
+        _put(dirs, "CURRENT_TASKS", f"t{i}.md", f"# {'T' * 120}\n- [ ] x\n")
+    _lock(ctx, "S1", ["t0.md"])
+    _save_checkpoint(root, "t0", next_action=["N" * 300])
+    digest = h.session_digest("S1")
+    assert len(digest) <= h.DIGEST_CAP
+    assert "[checkpoint] t0 " in digest  # shown first, so never cut
+
+
+def test_digest_does_not_wait_for_a_stuck_checkpoint(repo, monkeypatch):
+    from crewlib import checkpoint
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _save_checkpoint(root)
+    monkeypatch.setattr(checkpoint, "show", lambda slug: time.sleep(20))
+    monkeypatch.setattr(h, "CHECKPOINT_WAIT_SEC", 0.1)
+    digest = h.session_digest("S1")
+    assert "[in progress] a1.md" in digest and _checkpoint_lines(digest) == []
+
+
+def test_next_task_resume_returns_the_checkpoint(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    assert "checkpoint" not in h.next_task("S1")
+    _save_checkpoint(root)
+    assert h.next_task("S1")["checkpoint"] == {"path": str(_checkpoint_path(root)), "freshness": "fresh"}
+    (root / "code.py").write_text("x = 1\n", encoding="utf-8")
+    assert h.next_task("S1")["checkpoint"] == {
+        "path": str(_checkpoint_path(root)), "freshness": "stale", "reason": "files changed since"}
+
+
+def test_next_task_start_returns_the_checkpoint_of_a_task_begun_in_a_worktree(repo):
+    """Tracked tasks move in the worktree only: once /clear has released the lock, the task looks new here."""
+    root, dirs, ctx = repo
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a1.md")), encoding="utf-8")
+    _put(dirs, "TODO", "a1.md", CHECKPOINT_TASK)
+    assert "checkpoint" not in h.next_task("S1")
+    _save_checkpoint(root)
+    r = h.next_task("S1")
+    assert (r["action"], r["checkpoint"]["freshness"]) == ("start", "fresh")
+
+
+def test_next_task_reports_a_checkpoint_it_cannot_read(repo):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _save_checkpoint(root)
+    _checkpoint_path(root).write_text("{", encoding="utf-8")
+    assert h.next_task("S1")["checkpoint"] == {
+        "path": str(_checkpoint_path(root)), "freshness": "unknown", "reason": "checkpoint of a1 unreadable"}
+
+
+def _budget_warning(tmp_path, session_id="S1", lines=None):
+    path = tmp_path / "transcript.jsonl"
+    path.write_text("\n".join(map(json.dumps, lines or [_reply("10:00")])) + "\n", encoding="utf-8")
+    return h.check_context_budget({"transcript_path": str(path), "session_id": session_id})[0]
+
+
+def _at(clock):
+    return f"2026-12-23T{clock}:00.000Z"
+
+
+def _reply(clock, ttl="1h", **extra):
+    usage = {"input_tokens": 160_000, "cache_creation": {f"ephemeral_{ttl}_input_tokens": 10}}
+    return {"type": "assistant", "timestamp": _at(clock), "message": {"role": "assistant", "usage": usage}, **extra}
+
+
+def _prompt(clock, **extra):
+    return {"type": "user", "timestamp": _at(clock), "message": {"role": "user", "content": "go on"}, **extra}
+
+
+def _result(clock):
+    return {"type": "user", "timestamp": _at(clock),
+            "message": {"role": "user", "content": [{"type": "tool_result", "content": "ok"}]}}
+
+
+def test_context_warning_names_the_command_then_clear_and_crew_start(repo, tmp_path):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    _lock(ctx, "S1", ["a1.md"])
+    text = _budget_warning(tmp_path)
+    command = f'CLAUDE_PROJECT_DIR="{root.as_posix()}" python "{pathlib.Path(h.__file__).resolve().with_name("crew_tools.py").as_posix()}" checkpoint save a1 --notes -'
+    assert command in text
+    assert text.index(command) < text.index("/clear") < text.index("/crew-start")
+    assert "2 actions left" in text
+    assert "JSON on stdin" in text and "failed_approaches" in text  # plain text would be refused
+
+
+def test_context_warning_uses_the_projects_own_engine_by_its_short_path(repo, tmp_path, monkeypatch):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", CHECKPOINT_TASK)
+    monkeypatch.setattr(h, "__file__", str(root / "crew" / "crew_hook.py"))
+    assert "`python crew/crew_tools.py checkpoint save a1 --notes -`" in _budget_warning(tmp_path)
+
+
+def test_context_warning_advises_to_go_on_when_one_action_is_left(repo, tmp_path):
+    root, dirs, ctx = repo
+    _put(dirs, "CURRENT_TASKS", "a1.md", "# T\n- [x] one\n- [ ] two\n")
+    text = _budget_warning(tmp_path)
+    assert "1 action left" in text and "finish" in text and "/crew-close-task" in text
+    assert "/clear" not in text
+
+
+def test_context_warning_reads_the_task_in_its_worktree(repo, tmp_path):
+    root, dirs, ctx = repo
+    _put(dirs, "TODO", "a1.md", CHECKPOINT_TASK)
+    worktree = root / "wt"
+    (worktree / "crew" / "CURRENT_TASKS").mkdir(parents=True)
+    (worktree / "crew" / "CURRENT_TASKS" / "a1.md").write_text("# T\n- [x] one\n- [ ] two\n", encoding="utf-8")
+    _lock(ctx, "S1", ["a1.md"], worktree="wt")
+    assert "1 action left" in _budget_warning(tmp_path)
+
+
+def test_context_warning_without_a_task_has_no_checkpoint_command(repo, tmp_path):
+    text = _budget_warning(tmp_path)
+    assert "/clear" in text and "checkpoint" not in text
+
+
+@pytest.mark.parametrize("name", ["LIFECYCLE.md", "CYCLE_DE_VIE.md"])
+def test_context_warning_names_the_lifecycle_doc_of_the_project(repo, tmp_path, name):
+    root, dirs, ctx = repo
+    (ctx / name).write_text("# Lifecycle\n", encoding="utf-8")
+    text = _budget_warning(tmp_path)
+    assert f"crew/CLAUDE_CONTEXT/{name}" in text
+    assert ("CYCLE_DE_VIE" in text) == (name == "CYCLE_DE_VIE.md")
+
+
+@pytest.mark.parametrize("lines, gap", [
+    ([_reply("08:00"), _prompt("10:30"), _reply("10:31")], "2 h"),
+    ([_reply("08:00"), _prompt("08:50"), _reply("08:51")], None),  # within the TTL
+    ([_reply("08:00", "5m"), _prompt("08:20"), _reply("08:21", "5m")], "20 min"),
+    ([_reply("08:00", "5m"), _prompt("08:20"), _reply("08:21")], None),  # small 5m blocks beside a 1h prefix
+    ([_reply("08:00"), _prompt("08:01"), _reply("08:02"), _result("09:32"), _reply("09:33")], "90 min"),  # long command
+    ([_reply("08:00", "5m"), _prompt("08:01"), _reply("08:19", "5m")], None),  # a long answer is not a pause
+    ([_reply("05:00"), _prompt("08:00"), _reply("08:01"), _prompt("08:02"), _reply("08:03")], None),  # an earlier turn
+    ([_reply("08:00"), _prompt("10:30"), _prompt("10:30", isMeta=True), _reply("10:31")], "2 h"),
+    ([_reply("08:00"), _reply("10:29", isSidechain=True), _prompt("10:30"), _reply("10:31")], "2 h"),
+])
+def test_context_warning_says_when_the_cache_went_cold(repo, tmp_path, lines, gap):
+    text = _budget_warning(tmp_path, lines=lines)
+    assert ("cache" in text) == bool(gap)
+    if gap:
+        assert f"after a {gap} pause" in text

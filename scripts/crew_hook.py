@@ -32,10 +32,12 @@ On PreToolUse (matcher Bash|Edit|Write|MultiEdit, see gate_pretooluse):
     commands (`rm`/`mv`/`cp`/`>` redirection) against the same locked
     zones — Layer 2, a safety net complementing the physical isolation
     by worktree (Layer 1, handled by `/crew-start`).
+On PreCompact: saves a checkpoint of the session's task and asks the summary to
+keep what a checkpoint cannot know (see precompact).
 Never breaks the turn: any internal error -> silent exit 0 (except the
 deliberate exit(2) block of gate_pretooluse).
 """
-import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib
+import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
 
 def _project_root(start):
     """Project root for `start`: the outermost crew project (`crew/CLAUDE_CONTEXT`)
@@ -396,6 +398,18 @@ def _crewlib(name):
         return importlib.import_module(f"crewlib.{name}")
     except Exception:
         return None
+
+
+CHECKPOINT_WAIT_SEC = 3.0  # normally about 1 s; the PreCompact hook must be over within 5 s
+
+
+def _within(seconds, fn):
+    """`fn()`, None if it fails or takes longer than `seconds` (it is then abandoned: see the end of this file)."""
+    result = []
+    thread = threading.Thread(target=lambda: result.append(_safe(fn, None)), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    return result[0] if result else None
 
 
 def _record_events(rows):
@@ -1317,6 +1331,92 @@ def _iter_lines_reverse(path, chunk_size=65536):
             yield carry
 
 
+def _transcript_entries(path):
+    """Entries of the main conversation, newest first; unreadable lines are skipped."""
+    for raw_line in _iter_lines_reverse(path):
+        try:
+            entry = json.loads(raw_line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and not entry.get("isSidechain"):
+            yield entry
+
+
+def _message(entry):
+    return entry["message"] if isinstance(entry.get("message"), dict) else {}
+
+
+def _is_prompt(entry):
+    """Written by the user, not a tool result nor a text added by Claude Code."""
+    content = _message(entry).get("content")
+    return not entry.get("isMeta") and (isinstance(content, str) or any(
+        isinstance(b, dict) and b.get("type") != "tool_result" for b in content or ()))
+
+
+def _cold_cache(entries, usage):
+    """(longest pause, cache lifetime) in minutes when the prompt cache expired during the last turn or just before it,
+    else None. `entries`: what precedes the answer that has this `usage`, newest first. A pause goes from an answer to the
+    next request, so that a long answer is not one. The lifetime is 1 h as soon as one request wrote for 1 h: Claude
+    Code also writes small 5 min blocks then."""
+    pauses, written, asked, prompted = [], [usage], None, False
+    for entry in entries:
+        role, message = entry.get("type"), _message(entry)
+        if role not in ("user", "assistant") or not entry.get("timestamp"):
+            continue
+        at = datetime.datetime.fromisoformat(entry["timestamp"])
+        if role == "user":
+            asked = asked or at
+            prompted = prompted or _is_prompt(entry)
+        elif message.get("usage"):
+            written.append(message["usage"])
+            if asked:
+                pauses.append((asked - at).total_seconds() / 60)
+            if prompted:
+                break
+            asked = None
+    split = [u.get("cache_creation") or {} for u in written]
+    short = any(c.get("ephemeral_5m_input_tokens") for c in split) and not any(c.get("ephemeral_1h_input_tokens") for c in split)
+    ttl, longest = 5 if short else 60, max(pauses, default=0)
+    return (int(longest), ttl) if longest > ttl else None
+
+
+def _checkpoint_command(names):
+    """Command that saves a checkpoint, as it must be typed: the plugin's engine needs to be told the project."""
+    engine = pathlib.Path(__file__).resolve().with_name("crew_tools.py")
+    if engine.is_relative_to(ROOT):
+        run = f"python {engine.relative_to(ROOT).as_posix()}"
+    else:
+        run = f'CLAUDE_PROJECT_DIR="{ROOT.as_posix()}" python "{engine.as_posix()}"'
+    return f"{run} checkpoint save {names[0] if len(names) == 1 else '<task>'} --notes -"
+
+
+def _open_actions(slug, info):
+    """Unticked actions of a task, None if it lists none. `info`: lock entry of the session. The copy of its worktree first: when
+    tasks are tracked, only that one is up to date."""
+    text = next(filter(None, (_read_task(d / slug) for d in _session_folders(info, "CURRENT_TASKS"))), "")
+    marks = _CHECKBOX_RE.findall(text)
+    return marks.count(" ") if marks else None
+
+
+def _context_advice(session_id):
+    """What to do above the threshold: go on if the task is nearly over, else checkpoint and restart."""
+    doc = f"(see {lifecycle_doc_rel()} § Context efficiency)"
+    slugs = _checkpoint_tasks(session_id)
+    if not slugs:
+        return f"/clear or a new session recommended before continuing {doc}."
+    names = [s.removesuffix(".md") for s in slugs]
+    info = load_locks()["sessions"].get(session_id) or {}
+    counts = [_open_actions(s, info) for s in slugs]
+    left = None if None in counts else sum(counts)
+    about = "" if left is None else f"{left} action{'' if left == 1 else 's'} left on {', '.join(names)}: "
+    if left is not None and left <= 1:
+        return f"{about}finish here, then /crew-close-task."
+    each = "" if len(names) == 1 else f" for each of {', '.join(names)}"
+    return (f"{about}ask Claude to run `{_checkpoint_command(names)}`{each} (JSON on stdin: decisions, "
+            f"failed_approaches, next_action), "
+            f"then /clear and /crew-start {doc}.")
+
+
 def check_context_budget(payload, state=None):
     """Warns (non-blocking) when the main session's context
     exceeds ~150k tokens, whatever the window size (see
@@ -1331,25 +1431,17 @@ def check_context_budget(payload, state=None):
     CONTEXT_REPEAT_STEP tokens; going back under the threshold (/clear, compaction)
     -> entry purged, warns again at the next crossing. state=None ->
     no memory (a warning on every call above the threshold).
-    Best-effort: any error (missing transcript, unexpected format, corrupted
-    line) -> no warning."""
+    Best-effort: any error (missing transcript, unexpected format)
+    -> no warning, or one without the detail that failed."""
     transcript_path = payload.get("transcript_path")
     if not transcript_path:
         return []
     path = pathlib.Path(transcript_path)
     if not path.exists():
         return []
+    entries = _transcript_entries(path)
     try:
-        last_usage = None
-        for raw_line in _iter_lines_reverse(path):
-            line = raw_line.strip()
-            if not line:
-                continue
-            entry = json.loads(line)
-            msg = entry.get("message") or {}
-            if msg.get("role") == "assistant" and msg.get("usage"):
-                last_usage = msg["usage"]
-                break
+        last_usage = next((m["usage"] for m in map(_message, entries) if m.get("role") == "assistant" and m.get("usage")), None)
     except Exception:
         return []
     if not last_usage:
@@ -1369,12 +1461,13 @@ def check_context_budget(payload, state=None):
         if isinstance(last, int) and total < last + CONTEXT_REPEAT_STEP:
             return []
         state[sid] = total
-    return [
-        f"[context] ~{total:,} estimated context tokens (threshold "
-        f"{CONTEXT_BUDGET_TOKENS:,}) — /clear or a new session "
-        "recommended before continuing (see crew/CLAUDE_CONTEXT/CYCLE_DE_VIE.md "
-        "§ Context efficiency)."
-    ]
+    parts = [f"[context] ~{total:,} estimated context tokens (threshold {CONTEXT_BUDGET_TOKENS:,})."]
+    cold = _safe(lambda: _cold_cache(entries, last_usage), None)
+    if cold:
+        pause = f"{cold[0]} min" if cold[0] < 120 else f"{cold[0] // 60} h"
+        parts.append(f"The cache probably expired after a {pause} pause (it lasts {cold[1]} min): the whole context was paid again.")
+    parts.append(_safe(lambda: _context_advice(payload.get("session_id")), "/clear or a new session recommended."))
+    return [" ".join(parts)]
 
 
 def regen_batch_locks_md(sections, locks, active):
@@ -1624,16 +1717,19 @@ DIGEST_LINE_MAX = 160
 _CHECKBOX_RE = re.compile(r"^[ \t]*[-*]\s*\[( |x|X)\]", re.MULTILINE)
 
 
-def build_session_digest(current, paused, batches, other_locks, warnings, history, cap=DIGEST_CAP, remote=()):
+def build_session_digest(current, paused, batches, other_locks, warnings, history, cap=DIGEST_CAP, remote=(), checkpoint=None):
     """Crew digest <= `cap` characters (pure function). Fixed order: CURRENT_TASKS,
     PAUSED, active batches, locks of other sessions, warnings, HISTORIQUE. When
     a line no longer fits, everything else is replaced by "… (+N)": the
-    leading sections are therefore never sacrificed in favour of the following ones."""
+    leading sections are therefore never sacrificed in favour of the following ones.
+    `checkpoint`: line about the session's task, shown first."""
     items = [
         "[%s] %s — %s (%d/%d)" % (tag, slug, title, done, total)
         for tag, rows in (("in progress", current), ("paused", paused))
         for slug, title, done, total in rows
     ]
+    if checkpoint:
+        items.insert(0, "[checkpoint] %s" % checkpoint)
     items += ["[active batch] %s — Zone : %s" % (header, zone) for header, zone in batches]
     items += ["[lock] %s" % lock for lock in other_locks]
     items += ["[remote] %s" % r for r in remote]
@@ -1723,6 +1819,42 @@ def _digest_remote_claims():
             for s, e in rows]
 
 
+def _newest_checkpoint(slugs):
+    """File of the last checkpoint saved for one of these tasks (crewlib/checkpoint.py), None if there is none.
+    `crewlib` is not needed to find out: most sessions have no checkpoint."""
+    folder = MAIN_ROOT / "crew" / ".local" / "checkpoints"
+    paths = [p for p in (folder / f"{s.removesuffix('.md')}.json" for s in slugs) if p.is_file()]
+    return max(paths, key=lambda p: p.stat().st_mtime, default=None)
+
+
+def _show_checkpoint(path):
+    """Content and freshness of a checkpoint, None if they could not be read in time."""
+    return _within(CHECKPOINT_WAIT_SEC, lambda: _crewlib("checkpoint").show(path.stem))
+
+
+def _repeats_next_action(path):
+    """The next action comes from the previous checkpoint: a save without notes copies them, however old."""
+    notes = [entry["notes"].get("next_action") for entry in json.loads(path.read_text(encoding="utf-8"))["checkpoints"][:2]]
+    return len(notes) == 2 and notes[0] == notes[1]
+
+
+def _digest_checkpoint(session_id):
+    """Line of the digest for the last checkpoint of the session's task, None without a readable one."""
+    path = _newest_checkpoint(_candidate_tasks(session_id)[0])
+    saved = _show_checkpoint(path) if path else None
+    if not saved or not saved["ok"] or saved["freshness"] == "none":
+        return None
+    state, reason = saved["freshness"], saved.get("reason") or ""
+    if state != "fresh":
+        cause = reason if state in ("stale", "unknown") else f"{state}: {reason}"
+        cause = cause if len(cause) <= 60 else cause[:59] + "…"
+        state = f"{'not checked' if state == 'unknown' else 'stale'} ({cause})"
+    line = f"{path.stem} — {saved['age']} old, {state}"
+    noted = None if _repeats_next_action(path) else saved.get("next_action")
+    following = next(iter(noted or saved.get("remaining") or ()), None)
+    return line + (f" — next: {' '.join(following.split())}" if following else "")
+
+
 def session_digest(session_id):
     """Reads crew/ (read-only: no write, no save_locks) and renders the
     digest; None if the project has no crew/ (nothing to inject)."""
@@ -1738,6 +1870,7 @@ def session_digest(session_id):
         _safe(check_batches, []),
         _safe(_digest_history, []),
         remote=_safe(_digest_remote_claims, []),
+        checkpoint=_safe(lambda: _digest_checkpoint(session_id), None),
     )
 
 
@@ -1751,6 +1884,61 @@ def session_color(session_id):
     return SESSION_COLORS[h[0] % len(SESSION_COLORS)]
 
 
+def _session_folders(info, name):
+    """`crew/<name>` in the worktree of a session (its lock entry), if it has one, then here."""
+    worktree = info.get("worktree")
+    return [*([MAIN_ROOT / worktree / "crew" / name] if worktree else []), DIRS[name]]
+
+
+def _is_paused(slug, info):
+    """The first checkout that has the task in progress or paused decides: when tasks are tracked, they may disagree."""
+    for current, paused in zip(_session_folders(info, "CURRENT_TASKS"), _session_folders(info, "PAUSED")):
+        if (current / slug).is_file():
+            return False
+        if (paused / slug).is_file():
+            return True
+    return False
+
+
+def _candidate_tasks(session_id):
+    """(slugs, held): the tasks this session holds a lock on, except the paused ones (a pause keeps the
+    lock), otherwise those of CURRENT_TASKS that no other session holds. Read-only."""
+    now_dt = datetime.datetime.now()
+    sessions = load_locks().get("sessions", {})
+    info = sessions.get(session_id, {})
+    held = [n for n in info.get("tasks") or [] if isinstance(n, str) and not _is_paused(n, info)]
+    if held:
+        return held, True
+    taken = {t for sid, info in sessions.items()
+             if sid == session_id or not _session_expired(info, now_dt)  # here, its own ones are paused
+             for t in info.get("tasks") or []}
+    return [n for n in _task_names(DIRS["CURRENT_TASKS"]) if n not in taken], False
+
+
+def _session_tasks(session_id):
+    """Tasks this session works on: those it holds, otherwise the only free one (never a guess between several)."""
+    slugs, held = _candidate_tasks(session_id)
+    return slugs if held or len(slugs) == 1 else []
+
+
+def _checkpoint_tasks(session_id):
+    """Those of the session that `checkpoint save` accepts."""
+    return [s for s in _session_tasks(session_id) if _claims_valid_slug(s)]
+
+
+def precompact(session_id):
+    """Before a compaction, whoever asked for it: plain text on stdout is added to the instructions of the
+    summary (docs/v2/spikes/live-capabilities.md, § 3), then a checkpoint of the session's tasks is saved.
+    Nothing without a task. Never blocks: a save that fails or lasts is abandoned."""
+    slugs = _checkpoint_tasks(session_id) if CREW.is_dir() else []
+    if not slugs:
+        return
+    names = ", ".join(s.removesuffix(".md") for s in slugs)
+    print(f"For the crew task in progress ({names}), keep in the summary: the decisions made and why, "
+          "the approaches that failed and why, and the exact next step.", flush=True)
+    _within(CHECKPOINT_WAIT_SEC, lambda: [_safe(lambda: _crewlib("checkpoint").save(s.removesuffix(".md")), None) for s in slugs])
+
+
 def session_title(session_id, payload):
     """Title (task slug) for the SessionStart `sessionTitle`; None if
     the session is already named, if the source is not startup/resume/fork, or if
@@ -1758,14 +1946,7 @@ def session_title(session_id, payload):
     CURRENT_TASKS not locked by another session. Read-only."""
     if payload.get("session_title") or payload.get("source") not in ("startup", "resume", "fork", "clear"):
         return None
-    now_dt = datetime.datetime.now()
-    sessions = load_locks().get("sessions", {})
-    names = [n for n in sessions.get(session_id, {}).get("tasks") or [] if isinstance(n, str)]
-    if not names:
-        taken = {t for sid, info in sessions.items()
-                 if sid != session_id and not _session_expired(info, now_dt)
-                 for t in info.get("tasks") or []}
-        names = [n for n in _task_names(DIRS["CURRENT_TASKS"]) if n not in taken]
+    names = _session_tasks(session_id)
     return names[0].removesuffix(".md") if len(names) == 1 else session_color(session_id)
 
 
@@ -2176,6 +2357,17 @@ def ignore_cli(argv):
     return out
 
 
+def _checkpoint_field(slug):
+    """{checkpoint: {path, freshness, reason?}} for the last checkpoint of a task, {} if none was saved."""
+    path = _newest_checkpoint([slug])
+    if path is None:
+        return {}
+    saved = _show_checkpoint(path) or {}
+    reason = saved.get("reason") or saved.get("error")
+    return {"checkpoint": {"path": str(path), "freshness": saved.get("freshness") or "unknown",
+                           **({"reason": reason} if reason else {})}}
+
+
 def next_task(session_id):
     """Deterministic task choice for `/crew-start` (read-only: neither
     lock nor move — the skill sets them afterwards via the `crew-resume:` marker
@@ -2183,7 +2375,7 @@ def next_task(session_id):
     Returns a dict `action` in {resume, start, classify, none} + `task`,
     `batch`, `worktree`, `branch` when applicable, `skipped` [{slug, reason}]
     for every candidate set aside, `paused`, `unclassified` (TODO tasks in no
-    batch) and `ambiguous` (ties on resume)."""
+    batch), `ambiguous` (ties on resume) and `checkpoint` {path, freshness, reason?} if one was saved for `task`."""
     sections = load_sections()
     locks = load_locks()
     now_dt = datetime.datetime.now()
@@ -2231,6 +2423,7 @@ def next_task(session_id):
         out.update(action="resume", task=tied[0])
         if len(tied) > 1:
             out["ambiguous"] = tied
+        out.update(_checkpoint_field(tied[0]))
         sec = find_section_for(tied[0], sections)
         if sec:
             out["batch"] = _batch_key(sec["header"])
@@ -2276,6 +2469,7 @@ def next_task(session_id):
             continue
         out.update(action="start", task=ready[0], batch=_batch_key(sec["header"]), zone=sorted(sec["zone_paths"]))
         out["worktree"], out["branch"] = _worktree_paths_for(sec["header"])
+        out.update(_checkpoint_field(ready[0]))  # begun in a worktree: tracked tasks stay in TODO here
         return out
     if out["unclassified"]:
         out["action"] = "classify"
@@ -3707,6 +3901,11 @@ def main():
             print(json.dumps({"hookSpecificOutput": out}))
         return
 
+    if hook_event == "PreCompact":
+        _utf8_stdout()
+        precompact(session_id)
+        return
+
     if hook_event == "PreToolUse":
         # Escape hatch: CREW_HOOK_PROFILE=minimal disables the guard (latency).
         # Stop/SessionEnd stay active (index, locks).
@@ -3993,4 +4192,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        sys.exit(0)
+        pass
+    if threading.active_count() > 1:  # left by `_within`: Python would wait for the threads of its pools
+        _safe(sys.stdout.flush, None)
+        os._exit(0)
