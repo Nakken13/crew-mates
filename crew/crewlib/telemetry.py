@@ -734,16 +734,22 @@ def _context_figures(requests):
     }
 
 
-def _closure_days(root):
-    """Dates of the entries of the task history and its archive, None when there is no history."""
+def history(root):
+    """[(title, date, text)] of the task history then its archive, newest first; None when there is no history."""
     hook = crewlib._hook()
     folder = hook._resolve_main_root(pathlib.Path(root)) / "crew" / "CLAUDE_CONTEXT"
     files = [path for new in ("HISTORY.md", "HISTORY_ARCHIVE.md") for path in (folder / new, folder / hook.LEGACY_NAMES[new]) if path.is_file()]
     if not files:
         return None
-    texts = (hook._HISTORIQUE_COMMENT_RE.sub("", hook._read_task(path)) for path in files)
-    headers = (hook._HISTORIQUE_DATE_RE.match(m["rest"]) for text in texts for m in hook._HISTORIQUE_HEADER_RE.finditer(text))
-    return [m["date"] for m in headers if m]
+    entries = []
+    for path in files:
+        text = hook._HISTORIQUE_COMMENT_RE.sub("", hook._read_task(path))
+        headers = list(hook._HISTORIQUE_HEADER_RE.finditer(text))
+        for header, following in zip(headers, [*headers[1:], None]):
+            m = hook._HISTORIQUE_DATE_RE.match(header["rest"])
+            if m:
+                entries.append((m["title"], m["date"], text[header.end():following.start() if following else None]))
+    return entries
 
 
 def _versions(files, sessions):
@@ -759,18 +765,22 @@ _Call = collections.namedtuple(
     "_Call", "session agent at tool family input_hash target_hash range_start range_limit output_chars output_hash error")
 
 
-def _measure(root, after, before, unreadable):
-    """Content of a snapshot, its date excepted. `unreadable`: number of transcripts that could not be opened. Raises OSError when the store cannot tell."""
+def load(root, after=None, before=None):
+    """(requests, tool calls, [(kind, at, duration_ms, session)], [(name, version)] of the files, number of unavailable files)
+    of a period, in time order. Raises OSError when the store cannot tell."""
     with _reader(root) as (st, rows, project):
         where = "WHERE project = ? AND at >= ? AND at < ?"
         params = (project, after if after is not None else 0, before if before is not None else 1e12)
         requests, tools = ([kind(*r) for r in rows(f"SELECT {', '.join(kind._fields)} FROM {table} {where} ORDER BY at, id", params)]
                            for kind, table in ((_Request, "telemetry_request"), (_Call, "telemetry_tool")))
-        events = {kind: (n, ms) for kind, n, ms in
-                  rows(f"SELECT kind, count(*), sum(duration_ms) FROM telemetry_event {where} GROUP BY kind", params)}
-        unavailable = len(_unavailable(st, project))
+        events = rows(f"SELECT kind, at, duration_ms, session FROM telemetry_event {where} ORDER BY at", params)
         files = rows("SELECT name, version FROM telemetry_file WHERE project = ? AND available", (project,))
+        return requests, tools, events, files, len(_unavailable(st, project))
 
+
+def _measure(root, after, before, unreadable):
+    """Content of a snapshot, its date excepted. `unreadable`: number of transcripts that could not be opened. Raises OSError when the store cannot tell."""
+    requests, tools, events, files, unavailable = load(root, after, before)
     main, others = [r for r in requests if r.agent is None], [r for r in requests if r.agent is not None]
     sessions = {r.session for r in main}
     agents = {}
@@ -781,13 +791,13 @@ def _measure(root, after, before, unreadable):
     models = collections.Counter(r.model if _MODEL_RE.fullmatch(r.model) else "other" for r in requests)
     main_tools = [call for call in tools if call.agent is None]
     output = {"main": _tool_output(main_tools), "all": _tool_output(tools)}
-    turns, active_ms = events.get("turn", (0, None))
+    turns = [ms for kind, _, ms, _ in events if kind == "turn"]
 
     first_agent = _day(others[0].at) if others else None
-    days = _closure_days(root)
-    if days is not None:  # a day is in the period when it starts before the end
+    entries, days = history(root), None
+    if entries is not None:  # a day is in the period when it starts before the end
         end = None if before is None else _day(before - 1)
-        days = [d for d in days if (after is None or d >= _day(after)) and (end is None or d <= end)]
+        days = [d for _, d, _ in entries if (after is None or d >= _day(after)) and (end is None or d <= end)]
     reviewer = subagents.get("reviewer", {"runs": 0, "tokens": {}})
     # Subagent transcripts are purged earlier: older closures would lower the ratio
     comparable = [d for d in days or [] if first_agent and d >= first_agent]
@@ -805,8 +815,8 @@ def _measure(root, after, before, unreadable):
         "tool_output": output,
         "figures": {
             **_context_figures(main),
-            "compactions": _figure(events.get("compaction", (0,))[0], len(sessions)),
-            "active_ms": _figure(active_ms, turns),
+            "compactions": _figure(sum(kind == "compaction" for kind, *_ in events), len(sessions)),
+            "active_ms": _figure(sum(turns), len(turns)),
             **_tool_figures(main_tools, output["main"], "main"),
             **_tool_figures(tools, output["all"], "all"),
             # A history without any entry in the period is a known zero
