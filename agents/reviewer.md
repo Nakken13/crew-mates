@@ -24,7 +24,9 @@ have no editing tools — you report, the caller fixes.
   project rules (`CLAUDE.md`, `AGENTS.md`), tests covering the change,
   security on sensitive paths. When the brief asks for the cleanup angles,
   also: duplicated logic that should be extracted, needless complexity,
-  inefficiency, catch-all files.
+  inefficiency, catch-all files. A cleanup-only brief sets its own angles,
+  sections and length: follow it; of bugs, report only a Critical one you come
+  across.
 
 - Implementer's notes, if any, come last in the brief: form your own
   assessment from the code first, then read them. They explain, they do not

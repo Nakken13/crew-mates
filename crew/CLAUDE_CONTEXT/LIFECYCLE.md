@@ -84,7 +84,7 @@ Personas never implement; doubt between two → the one closest to the core of t
 | `manager` (incl. `classify`: zone completeness feeds anti-collision), `comms`, `seo`, `social` | `sonnet` | writing/structuring, judgment on zones |
 | Review deep, `architect`, `ceo`, `designer`, auth/secrets/security | session model | arbitration, high cost of error |
 
-Review passes: `crew-close-task` step 3 is the authority (quick = no subagent; standard = `sonnet`; deep = session model, then `simplify`); this table does not override it.
+Review passes: `crew-close-task` step 3 is the authority (quick = no subagent; standard = `sonnet`; deep = session model, then one cleanup run); this table does not override it.
 
 Never route a judgment phase (review standard/deep, architect, ceo, security) to `haiku`. A haiku routing is kept only after being checked by hand on 2+ real cases. Pilot 2026-12-09 (1 case each): `Explore` on haiku was correct (kept, still to confirm on a 2nd case); `classify` on haiku returned incomplete zones (source file only, no mirror) → rejected.
 

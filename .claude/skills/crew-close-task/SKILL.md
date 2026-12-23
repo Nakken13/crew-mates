@@ -48,7 +48,7 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    |---|---|---|
    | **quick** | Non-sensitive docs, copy, rename, typo, or < ~50 code/prompt lines | `verification-before-completion` + your own read of the diff |
    | **standard** | ≥ ~50 code/prompt lines; any change to a crew skill, persona or other prompt that gates behavior; dependency bumps | **One** `requesting-code-review` review dispatched to the crew reviewer agent with `model: "sonnet"` (see below), whose brief also asks for the cleanup angles (reuse, simplification, efficiency, modularity). No `simplify` |
-   | **deep** | Hook or engine scripts, hooks config, auth / tokens / secrets / encryption, permissions or settings files, CI workflows, payments, data migration, or > ~400 code lines | `requesting-code-review` dispatched to the crew reviewer agent on the session model, then skill `simplify` |
+   | **deep** | Hook or engine scripts, hooks config, auth / tokens / secrets / encryption, permissions or settings files, CI workflows, payments, data migration, or > ~400 code lines | `requesting-code-review` dispatched to the crew reviewer agent on the session model, then **one** cleanup run (see below) |
 
    **Reviewer agent:** `requesting-code-review` fills its `code-reviewer.md`
    template into a `general-purpose` subagent; use the crew reviewer agent
@@ -66,9 +66,37 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    listing — measured ~55–59k tokens before it reads the diff; 6–8-tool
    personas measured ~14–17k, so the reviewer is expected around that.
 
-   Why: each subagent starts from a large base context and `simplify` fans out
-   4 agents — on a prompt-only task the old rule spent ~460k tokens; the single
-   review found the real issues, `simplify` only trimmed wording. Modularity is
+   **Cleanup run** (deep only), after the corrections below: **one** new
+   reviewer run, same `subagent_type`, session model, instead of the skill
+   `simplify` and its 4 agents. Range, corrections included: `git add -- <files>`
+   then `git diff <base> -- <files>` (no `base` → `<REVIEWED_HEAD>`), `<files>`
+   including any file the corrections touched. Edit nothing until the report is
+   back. Its brief, in this order:
+
+   1. "Cleanup review, not a bug hunt. Read the diff once, then report on each
+      of the four angles in turn."
+   2. Checkout path, that diff command (generated mirrors excluded), task file
+      with its scope limits.
+   3. The angles: **reuse** (new code or test that re-implements an existing
+      helper: grep for it and name it); **simplification** (derivable state,
+      near-copies, dead code, stale comments, catch-all file: give the simpler
+      form); **efficiency** (repeated I/O or process spawns, work under a lock or on a
+      hot path: give the cheaper form); **altitude** (special case layered on
+      shared code, symptom patched instead of its mechanism: give the more
+      general change).
+   4. "One section per angle, at most 5 findings each, most valuable first, and
+      how many you left out: `file:line`, cost, exact replacement; `clean` if
+      none. A finding that fits two angles goes in one. A Critical bug you come
+      across: one line, first. Up to 800 words."
+
+   Apply what is worth it, say what was skipped and why, rerun the tests. A
+   Critical bug is fixed or rejected with a reason, checked by yourself, and
+   named in the report.
+
+   Why: each subagent starts from a large base context. Over 9 deep closures the
+   4 agents cost ~117k cache-write tokens on average and more than a third of
+   their findings were raised by two or more angles, but each angle found useful
+   things alone: hence one run, four angles. Modularity is
    required at every size (no catch-all file, no logic duplicated in 2+ places
    without extraction).
 
@@ -91,8 +119,8 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    edit nothing until the review is back. First range: `git diff <base>
    <REVIEWED> -- <files>` (no `base` → `<REVIEWED_HEAD>`).
 
-   **After the corrections** (standard and deep; in deep, before `simplify`,
-   whose edits do not trigger this pass):
+   **After the corrections** (standard and deep; in deep, before the
+   cleanup run, whose edits do not trigger this pass):
 
    - No finding → no second pass. Minor findings only → fix or decline them and
      check them yourself, no new run. Critical or Important finding rejected →
