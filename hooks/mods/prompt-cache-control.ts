@@ -17,6 +17,7 @@ import {
   extractTurnUsage,
   formatCompactTokens,
   formatCountdownClock,
+  ensurePoller,
   isSubagentEvent,
   type ModApi,
   type ModRegistrar,
@@ -35,8 +36,6 @@ export interface PromptCacheControlState {
   engine: EnginePromptCache | null;
   /** Estimated TTL, used only without an engine reading. */
   ttlSeconds: number;
-  /** true as soon as a 1h write has been observed: no more downgrade to 5 min afterwards. */
-  saw1h: boolean;
   lastRefreshAtMs: number | null;
   lastCacheReadTokens: number;
   lastCacheCreationTokens: number;
@@ -48,9 +47,9 @@ export interface PromptCacheControlState {
 
 export const promptCacheState: PromptCacheControlState = {
   engine: null,
-  // Default 1h: turn.complete does carry the 1h/5m write split, but a 5m write does not prove a 5 min prefix.
+  // Estimate: 1h unless CLAUDE_CACHE_TTL=5m. The 1h/5m write split of turn.complete is no use here: Claude Code
+  // also writes small 5m blocks when the prefix is on 1h.
   ttlSeconds: 3600,
-  saw1h: false,
   lastRefreshAtMs: null,
   lastCacheReadTokens: 0,
   lastCacheCreationTokens: 0,
@@ -84,11 +83,11 @@ export function computePromptCacheStatus(nowMs = Date.now()): FormattedCacheStat
   const is1h = engine ? engine.ttl === '1h' : promptCacheState.ttlSeconds >= 3600;
   const ttlLabel: '5 min' | '1h' = is1h ? '1h' : '5 min';
   const expiryMs = cacheExpiryMs();
+  const readFmt = formatCompactTokens(promptCacheState.lastCacheReadTokens);
+  const writeFmt = formatCompactTokens(promptCacheState.lastCacheCreationTokens);
 
   if (expiryMs === null) {
     const label = engine ? `${ttlLabel}, nothing cached` : 'unknown';
-    const readFmt = formatCompactTokens(promptCacheState.lastCacheReadTokens);
-    const writeFmt = formatCompactTokens(promptCacheState.lastCacheCreationTokens);
     return {
       visible: true,
       ttlLabel,
@@ -118,8 +117,6 @@ export function computePromptCacheStatus(nowMs = Date.now()): FormattedCacheStat
   const approx = engine ? '' : '~';
   const shownTtl = `${approx}${ttlLabel}`;
   const clock = `${approx}${formatCountdownClock(remainingSeconds)}`;
-  const readFmt = formatCompactTokens(promptCacheState.lastCacheReadTokens);
-  const writeFmt = formatCompactTokens(promptCacheState.lastCacheCreationTokens);
 
   let prefix = `🔥 Cache (${shownTtl}) ${clock}`;
   let color = 'green';
@@ -154,12 +151,13 @@ export function computePromptCacheStatus(nowMs = Date.now()): FormattedCacheStat
 /** Period of the engine re-read, in 1 s timer ticks. */
 const ENGINE_REFRESH_TICKS = 5;
 
-async function refreshEngineCache($: ModApi): Promise<void> {
+/** Resolves false when the reading failed; the previous one is then kept, its expiry being an absolute time. */
+async function refreshEngineCache($: ModApi): Promise<boolean> {
   try {
     const cache = (await $.session?.usage())?.promptCache;
     if (cache?.ttl !== '5m' && cache?.ttl !== '1h') {
       promptCacheState.engine = null;
-      return;
+      return true;
     }
     const cause = Array.isArray(cache.lastMissCauses) ? cache.lastMissCauses[0] : undefined;
     promptCacheState.engine = {
@@ -167,65 +165,66 @@ async function refreshEngineCache($: ModApi): Promise<void> {
       expiresAtMs: Number.isFinite(cache.expiresAt) ? cache.expiresAt : null,
       lastMissCause: typeof cause === 'string' ? cause : null,
     };
+    return true;
   } catch {
-    // reading unavailable: keep the previous one, its expiry is an absolute time
+    return false;
   }
 }
 
-let countdownInterval: ReturnType<typeof setInterval> | null = null;
+/** Forgets the current conversation's cache (a new one starts); the session totals stay. */
+export function resetCacheReading(): void {
+  promptCacheState.engine = null;
+  promptCacheState.lastRefreshAtMs = null;
+  promptCacheState.lastCacheReadTokens = 0;
+  promptCacheState.lastCacheCreationTokens = 0;
+  promptCacheState.alertedExpiryMs = null;
+}
 
-function stopCountdownTimer(): void {
-  if (countdownInterval !== null) {
-    clearInterval(countdownInterval);
-    countdownInterval = null;
+let ticks = 0;
+
+/** One second of the countdown: redraws the pane, alerts once per expiry. */
+export async function tickCountdown($: ModApi): Promise<void> {
+  ticks += 1;
+  const hadExpiry = cacheExpiryMs() !== null;
+  const needsAlert = () =>
+    computePromptCacheStatus().isExpiringSoon && promptCacheState.alertedExpiryMs !== cacheExpiryMs();
+  // Each request moves the expiry, inside a turn too: re-read now and then, and always before alerting.
+  if (needsAlert() || ticks % ENGINE_REFRESH_TICKS === 0) await refreshEngineCache($);
+
+  const expiryMs = cacheExpiryMs();
+  if (expiryMs === null) {
+    if (hadExpiry) $.ui.invalidate('ui.render');
+    return;
   }
+  if (needsAlert()) {
+    promptCacheState.alertedExpiryMs = expiryMs;
+    $.ui.toast(
+      `⚠️ Prompt cache expires in ${computePromptCacheStatus().remainingSeconds}s (< 60s) — run your turn or /compact!`,
+    );
+  }
+  if (Date.now() < expiryMs + 2_000) $.ui.invalidate('ui.render');
+}
+
+function ensureCountdown($: ModApi): void {
+  ensurePoller('crew-cache', () => tickCountdown($), 1000);
 }
 
 export function registerPromptCacheControl(on: ModRegistrar): void {
   on('session.start', async ($, e, next) => {
     const envTtl = $.env.get('CLAUDE_CACHE_TTL');
     promptCacheState.ttlSeconds = 3600;
-    promptCacheState.saw1h = false;
     if (envTtl && ['5m', '5min', '300'].includes(envTtl.toLowerCase())) {
       promptCacheState.ttlSeconds = 300;
     }
 
-    promptCacheState.engine = null;
-    promptCacheState.lastRefreshAtMs = null;
-    promptCacheState.alertedExpiryMs = null;
+    resetCacheReading();
     await refreshEngineCache($);
-
-    stopCountdownTimer();
-    let ticks = 0;
-    const timer = setInterval(async () => {
-      ticks += 1;
-      const needsAlert = () =>
-        computePromptCacheStatus().isExpiringSoon && promptCacheState.alertedExpiryMs !== cacheExpiryMs();
-      // Each request moves the expiry, inside a turn too: re-read now and then, and always before alerting.
-      if (needsAlert() || ticks % ENGINE_REFRESH_TICKS === 0) {
-        await refreshEngineCache($);
-        if (countdownInterval !== timer) return; // session ended or restarted meanwhile
-      }
-      const expiryMs = cacheExpiryMs();
-      if (expiryMs === null) return;
-      if (needsAlert()) {
-        promptCacheState.alertedExpiryMs = expiryMs;
-        $.ui.toast(
-          `⚠️ Prompt cache expires in ${computePromptCacheStatus().remainingSeconds}s (< 60s) — run your turn or /compact!`,
-        );
-      }
-      if (Date.now() < expiryMs + 2_000) $.ui.invalidate('ui.render');
-    }, 1000);
-    countdownInterval = timer;
-    (countdownInterval as unknown as { unref?: () => void })?.unref?.();
-
+    ensureCountdown($);
     return next(e);
   });
 
   on('turn.complete', async ($, e, next) => {
-    const envTtl = $.env.get('CLAUDE_CACHE_TTL');
-    const usage = extractTurnUsage(e as Record<string, unknown>, envTtl);
-    await refreshEngineCache($);
+    const usage = extractTurnUsage(e as Record<string, unknown>);
 
     promptCacheState.sessionCacheReadTokens += usage.cacheReadInputTokens;
     promptCacheState.sessionCacheCreationTokens += usage.cacheCreationInputTokens;
@@ -239,14 +238,10 @@ export function registerPromptCacheControl(on: ModRegistrar): void {
       return next(e);
     }
 
-    // A lone 5m write proves nothing: Claude Code writes small 5m blocks even when the prefix is on 1h.
-    // So the estimate never downgrades on observation; 5 min only via CLAUDE_CACHE_TTL=5m (session.start).
-    if (usage.ttlDetected && usage.ttlSeconds >= 3600) {
-      promptCacheState.saw1h = true;
-      if (!envTtl || !['5m', '5min', '300'].includes(envTtl.toLowerCase())) {
-        promptCacheState.ttlSeconds = 3600;
-      }
-    }
+    // This turn moved the expiry: on a failed read the old one is wrong, the estimate is closer.
+    if (!(await refreshEngineCache($))) promptCacheState.engine = null;
+    ensureCountdown($);
+
     promptCacheState.lastCacheReadTokens = usage.cacheReadInputTokens;
     promptCacheState.lastCacheCreationTokens = usage.cacheCreationInputTokens;
 
@@ -263,7 +258,8 @@ export function registerPromptCacheControl(on: ModRegistrar): void {
   });
 
   on('session.end', async (_$, e, next) => {
-    stopCountdownTimer();
+    // The countdown goes on: a /clear ends the session, the process continues, no session.start follows.
+    resetCacheReading();
     return next(e);
   });
 
@@ -272,6 +268,9 @@ export function registerPromptCacheControl(on: ModRegistrar): void {
       return next(e);
     }
 
+    // After /reload-plugins neither session.start nor turn.complete fires: read and count down from the first render.
+    if (cacheExpiryMs() === null) await refreshEngineCache($);
+    ensureCountdown($);
     const status = computePromptCacheStatus(Date.now());
     const missCause = promptCacheState.engine?.lastMissCause;
     const { Box, Text } = $.ui.resolve(e);

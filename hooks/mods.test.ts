@@ -5,14 +5,13 @@ import {
   crewRuntimeState,
   crewUiState,
   ensurePoller,
-  extractTurnUsage,
   parseClaudeBatch,
   stopPollers,
   touchesCrewState,
   type HookHandler,
   type ModApi,
 } from './mods/shared.ts';
-import { computePromptCacheStatus, promptCacheState } from './mods/prompt-cache-control.ts';
+import { computePromptCacheStatus, promptCacheState, resetCacheReading, tickCountdown } from './mods/prompt-cache-control.ts';
 import { computeTokenWeather } from './mods/token-weather.ts';
 import { formatTurnRow, turnInspectorState } from './mods/turn-inspector.ts';
 import { stackViewerState } from './mods/stack-viewer.ts';
@@ -1010,19 +1009,9 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   // --- verif-mod-prompt-cache-control ---
-  function resetPromptCacheState(): void {
-    promptCacheState.ttlSeconds = 3600;
-    promptCacheState.saw1h = false;
-    promptCacheState.engine = null;
-    promptCacheState.lastRefreshAtMs = null;
-    promptCacheState.lastCacheReadTokens = 0;
-    promptCacheState.lastCacheCreationTokens = 0;
-    promptCacheState.alertedExpiryMs = null;
-  }
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   test('cache: default 1h; CLAUDE_CACHE_TTL=5m -> 300', async () => {
-    resetPromptCacheState();
     const h1 = createHarness();
     (h1.api.env as { get: (k: string) => unknown }).get = (k) =>
       k === 'CLAUDE_CACHE_TTL' ? Promise.resolve('5m') : k === 'CLAUDE_PROJECT_DIR' ? '.' : undefined;
@@ -1030,7 +1019,6 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     expect(promptCacheState.ttlSeconds).toBe(300);
     await h1.emit('session.end', { sessionId: 'sess-cache-ttl-1h' });
 
-    resetPromptCacheState();
     const h2 = createHarness();
     await h2.emit('session.start', { sessionId: 'sess-cache-ttl-default' });
     expect(promptCacheState.ttlSeconds).toBe(3600);
@@ -1038,7 +1026,6 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('cache: default 1h with countdown; a lone 5m write never downgrades', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     await h.emit('session.start', { sessionId: 'sess-cache-default' });
     await h.emit('turn.complete', {
@@ -1064,7 +1051,6 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('cache: no turn (lastRefreshAtMs null) -> placeholder, no toast; usage without cache fields -> no crash', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     await h.emit('session.start', { sessionId: 'sess-cache-edge' });
     const idle = computePromptCacheStatus(Date.now());
@@ -1079,8 +1065,7 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     await h.emit('session.end', { sessionId: 'sess-cache-edge' });
   });
 
-  test('cache: < 60 s -> a single toast per refresh, nothing after session.end', async () => {
-    resetPromptCacheState();
+  test('cache: < 60 s -> a single toast per refresh, nothing left after session.end', async () => {
     const h = createHarness();
     await h.emit('session.start', { sessionId: 'sess-cache-toast' });
     promptCacheState.ttlSeconds = 300; // TTL 5 min observed
@@ -1090,16 +1075,10 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     expect(alerts()).toHaveLength(1);
 
     await h.emit('session.end', { sessionId: 'sess-cache-toast' });
-    // The crew pollers keep running after session.end on purpose (a /clear ends the session, the process
-    // goes on); this test is about the cache countdown only.
-    stopPollers();
-    const toastsAfterEnd = h.toasts.length;
-    const invalidationsAfterEnd = h.invalidations;
-    promptCacheState.lastRefreshAtMs = Date.now() - 250_000; // new refresh to alert on
-    promptCacheState.alertedExpiryMs = null;
-    await sleep(1_500);
-    expect(h.toasts.length).toBe(toastsAfterEnd);
-    expect(h.invalidations).toBe(invalidationsAfterEnd);
+    // The timer goes on (a /clear ends the session, the process continues), but the old reading is forgotten.
+    await tickCountdown(h.api);
+    expect(alerts()).toHaveLength(1);
+    expect(computePromptCacheStatus().line).toContain('unknown');
   });
 
   function withEngineCache(h: HarnessContext, read: () => unknown): void {
@@ -1112,7 +1091,6 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     collectTexts(await h.emit('ui.render', { requestId: 'crew-cache' }, 'component=Pane'));
 
   test('cache: the engine ttl and expiresAt win over the estimate and CLAUDE_CACHE_TTL', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     let cache: Record<string, unknown> = { isWarm: true, ttl: '5m', expiresAt: Date.now() + 200_000 };
     withEngineCache(h, () => cache);
@@ -1130,7 +1108,6 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('cache: the pane names the first cause of the last miss', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     let causes: string[] | undefined;
     withEngineCache(h, () => ({ isWarm: true, ttl: '1h', expiresAt: Date.now() + 3_000_000, lastMissCauses: causes }));
@@ -1145,19 +1122,18 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('cache: without promptCache -> unknown before a response, then the estimate marked ~', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     withEngineCache(h, () => undefined);
     promptCacheState.lastRefreshAtMs = Date.now() - 3_590_000; // left by the session before a /clear
+    promptCacheState.lastCacheReadTokens = 140_000;
     await h.emit('session.start', { sessionId: 'sess-engine-absent' });
-    expect(await cachePane(h)).toContain('Cache (unknown) --:--');
+    expect(await cachePane(h)).toContain('Cache (unknown) --:-- | cache_read: 0 ·');
     await h.emit('turn.complete', { usage: { input_tokens: 10, cache_read_input_tokens: 1_000 } });
     expect(await cachePane(h)).toMatch(/Cache \(~1h\) ~/);
     await h.emit('session.end', { sessionId: 'sess-engine-absent' });
   });
 
   test('cache: engine reading without expiresAt -> nothing cached, not a countdown', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     withEngineCache(h, () => ({ isWarm: false, ttl: '1h' }));
     await h.emit('session.start', { sessionId: 'sess-engine-cold' });
@@ -1170,40 +1146,77 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('cache: one toast per expiresAt, and none when a request has just moved it', async () => {
-    resetPromptCacheState();
     const h = createHarness();
     const alerts = () => h.toasts.filter((t) => t.includes('Prompt cache expires'));
     let expiresAt = Date.now() + 40_000;
     withEngineCache(h, () => ({ isWarm: true, ttl: '5m', expiresAt }));
     await h.emit('session.start', { sessionId: 'sess-engine-toast' });
     expiresAt = Date.now() + 300_000; // moved inside a turn: the snapshot is stale when the timer fires
-    await sleep(1_300);
+    await tickCountdown(h.api);
     expect(alerts()).toHaveLength(0);
 
     expiresAt = Date.now() + 50_000;
     await h.emit('turn.complete', { usage: { input_tokens: 10 } });
-    await sleep(1_300);
+    await tickCountdown(h.api);
     expect(alerts()).toHaveLength(1);
     await h.emit('turn.complete', { usage: { input_tokens: 10 } }); // same expiry
-    await sleep(1_300);
+    await tickCountdown(h.api);
     expect(alerts()).toHaveLength(1);
 
     expiresAt = Date.now() + 55_000;
     await h.emit('turn.complete', { usage: { input_tokens: 10 } });
-    await sleep(1_300);
+    await tickCountdown(h.api);
     expect(alerts()).toHaveLength(2);
     await h.emit('session.end', { sessionId: 'sess-engine-toast' });
-  }, 15_000);
+  });
 
-  test('usage: the flat 1h/5m split of the real turn.complete event is read', () => {
-    expect(extractTurnUsage({ usage: { ephemeral_1h_input_tokens: 459, ephemeral_5m_input_tokens: 0 } })).toMatchObject({
-      ttlDetected: true,
-      ttlSeconds: 3600,
+  test('cache: a failed read keeps the last expiry between turns, but not past a new main turn', async () => {
+    const h = createHarness();
+    let fails = false;
+    withEngineCache(h, () => {
+      if (fails) throw new Error('usage unavailable');
+      return { isWarm: true, ttl: '5m', expiresAt: Date.now() + 200_000 };
     });
-    expect(extractTurnUsage({ usage: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 3583 } })).toMatchObject({
-      ttlDetected: true,
-      ttlSeconds: 300,
-    });
+    await h.emit('session.start', { sessionId: 'sess-engine-fail' });
+    fails = true;
+    await h.emit('turn.complete', { agentId: 'sub-1', usage: { input_tokens: 10 } });
+    expect(await cachePane(h)).toMatch(/Cache \(5 min\) 03:/);
+    await h.emit('turn.complete', { usage: { input_tokens: 10 } }); // this request moved the expiry
+    expect(await cachePane(h)).toMatch(/Cache \(~1h\) ~/);
+    await h.emit('session.end', { sessionId: 'sess-engine-fail' });
+  });
+
+  test('cache: the pane is redrawn when the engine drops the expiry', async () => {
+    const h = createHarness();
+    let expiresAt: number | undefined = Date.now() + 40_000; // < 60 s: re-read on the first tick
+    withEngineCache(h, () => ({ isWarm: expiresAt !== undefined, ttl: '5m', expiresAt }));
+    await h.emit('session.start', { sessionId: 'sess-engine-drop' });
+    expiresAt = undefined;
+    const before = h.invalidations;
+    await tickCountdown(h.api);
+    expect(computePromptCacheStatus().line).toContain('nothing cached');
+    expect(h.invalidations).toBeGreaterThan(before);
+    await h.emit('session.end', { sessionId: 'sess-engine-drop' });
+  });
+
+  test('cache: after a plugin reload (no session.start) the pane reads the engine itself', async () => {
+    resetCacheReading();
+    const h = createHarness();
+    withEngineCache(h, () => ({ isWarm: true, ttl: '1h', expiresAt: Date.now() + 3_000_000 }));
+    expect(await cachePane(h)).toMatch(/Cache \(1h\) (50:00|49:59)/);
+  });
+
+  test('cache: the countdown survives a /clear (session.end without session.start)', async () => {
+    const h = createHarness();
+    let expiresAt = Date.now() + 3_000_000;
+    withEngineCache(h, () => ({ isWarm: true, ttl: '1h', expiresAt }));
+    await h.emit('session.start', { sessionId: 'sess-engine-clear' });
+    await h.emit('session.end', { reason: 'clear', sessionId: 'sess-engine-clear' });
+    expect(promptCacheState.engine).toBeNull();
+    expiresAt = Date.now() + 30_000;
+    await h.emit('turn.complete', { usage: { input_tokens: 10 } });
+    await sleep(1_300); // the real timer
+    expect(h.toasts.filter((t) => t.includes('Prompt cache expires'))).toHaveLength(1);
   });
 
   test('session start: the 5 Zero-Token panes are open without stealing focus', async () => {

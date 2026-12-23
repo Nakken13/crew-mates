@@ -814,9 +814,6 @@ export interface NormalizedTurnUsage {
   cacheCreationInputTokens: number;
   contextTokens: number;
   contextWindow: number;
-  ttlSeconds: number;
-  /** true if the TTL (1h or 5m) was observed; false = unknown (do not assume 5 min). */
-  ttlDetected: boolean;
   model: string;
 }
 
@@ -835,7 +832,6 @@ export function extractTurnDurationMs(event: unknown): number | null {
 
 export function extractTurnUsage(
   event: Record<string, unknown> | null | undefined,
-  envTtlOverride?: string,
 ): NormalizedTurnUsage {
   const e = event || {};
   const usageObj =
@@ -873,19 +869,6 @@ export function extractTurnUsage(
   const is1M = model.toLowerCase().includes('1m') || contextTokens > 210_000;
   const contextWindow = explicitWindow > 0 ? explicitWindow : is1M ? 1_000_000 : 200_000;
 
-  const cacheCreationDetail = usageObj.cache_creation as Record<string, unknown> | undefined;
-  // The turn.complete event carries the 1h/5m split flat on `usage`; the raw API nests it in `cache_creation`.
-  const ephemeral1h = num(cacheCreationDetail?.ephemeral_1h_input_tokens ?? usageObj.ephemeral_1h_input_tokens);
-  const rawTtl = String(
-    envTtlOverride ?? e.cacheTtl ?? e.cache_ttl ?? usageObj.cache_ttl ?? '',
-  ).toLowerCase();
-  const ephemeral5m = num(cacheCreationDetail?.ephemeral_5m_input_tokens ?? usageObj.ephemeral_5m_input_tokens);
-  const is1hTtl = ephemeral1h > 0 || rawTtl === '1h' || rawTtl === '3600' || rawTtl === '60m';
-  const is5mTtl = ephemeral5m > 0 || rawTtl === '5m' || rawTtl === '300' || rawTtl === '5min';
-  // TTL actually observed (1h/5m write seen, or explicit value); otherwise unknown: do not guess 5 min.
-  const ttlDetected = is1hTtl || is5mTtl;
-  const ttlSeconds = is1hTtl ? 3600 : 300;
-
   return {
     inputTokens,
     outputTokens,
@@ -893,8 +876,6 @@ export function extractTurnUsage(
     cacheCreationInputTokens,
     contextTokens,
     contextWindow,
-    ttlSeconds,
-    ttlDetected,
     model,
   };
 }
