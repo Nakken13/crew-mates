@@ -26,7 +26,7 @@ import { zonesOverlap } from './mods/shared.ts';
 import { crewCountState, pollCrewCount } from './mods/crew-count-band.ts';
 import { batchBoardState, buildKanbanBoards } from './mods/batch-dependency-graph.ts';
 import { fileLockMonitorState } from './mods/file-lock-monitor.ts';
-import { computeBatchEta } from './mods/batch-eta-cost.ts';
+import { batchEtaState, computeBatchEta, parseBatchMetrics } from './mods/batch-eta-cost.ts';
 
 interface HarnessContext {
   files: Map<string, string>;
@@ -1247,5 +1247,347 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
     await h.emit('session.start', { sessionId: 'sess-cnt-1' });
     expect(h.registeredCommands).toEqual(expect.arrayContaining(['crew-count', 'crew-status']));
     await h.emit('session.end', { sessionId: 'sess-cnt-1' });
+  });
+});
+
+describe('task metrics: one record per run, active time, subagent turns', () => {
+  const METRICS = '.claude/crew-batch-metrics.json';
+  const TASK = 'crew/CURRENT_TASKS/task-m.md';
+  const batchMd = (line: string) => `# Batching\n## Batch M\nZone : \`src/\`\n- ${line}\n- \`task-n.md\`\n`;
+  const metricsHarness = (metrics?: unknown) =>
+    createHarness({
+      ...(metrics === undefined
+        ? {}
+        : { [METRICS]: typeof metrics === 'string' ? metrics : JSON.stringify(metrics) }),
+      'crew/CLAUDE_CONTEXT/crew_lock.json': JSON.stringify({
+        sessions: {
+          'sess-m': {
+            batch: 'Batch M',
+            tasks: ['task-m.md'],
+            worktree: null,
+            branch: null,
+            since: new Date().toISOString(),
+          },
+        },
+      }),
+      [TASK]: '# Task M\n- [x] A\n- [ ] B\n',
+      'crew/TODO/task-n.md': '# Task N\n- [ ] A\n',
+      'crew/CLAUDE_BATCH.md': batchMd('`task-m.md`'),
+    });
+  const saved = (h: HarnessContext) => JSON.parse(h.files.get(METRICS) || '{}');
+  const closeTask = async (h: HarnessContext) => {
+    h.files.delete(TASK);
+    await h.api.fs.write('crew/CLAUDE_BATCH.md', batchMd('~~`task-m.md`~~'));
+  };
+  const turn = (input: number, extra: Record<string, unknown> = {}) => ({
+    durationMs: 60_000,
+    usage: { input_tokens: input, output_tokens: 0 },
+    ...extra,
+  });
+
+  test('a second session with a stale in-memory copy never closes the task again', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.complete', turn(1_000));
+    const staleMemory = structuredClone(batchEtaState.metrics);
+    expect(staleMemory.inFlightTasks['task-m.md']).toBeDefined();
+
+    await closeTask(h);
+    await h.emit('turn.complete', turn(2_000)); // session A closes the task
+    expect(saved(h).completedTasks.length).toBe(1);
+
+    batchEtaState.metrics = staleMemory; // session B: loaded before the closure
+    batchEtaState.ownRun = null;
+    crewRuntimeState.activeTaskSlug = 'task-m.md';
+    await h.emit('turn.complete', turn(3_000));
+    await h.emit('turn.complete', turn(3_000));
+    expect(saved(h).completedTasks.length).toBe(1);
+    expect(saved(h).inFlightTasks['task-m.md']).toBeUndefined();
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('a session that still names a closed task as active adds no record', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await closeTask(h);
+    await h.emit('turn.complete', turn(2_000));
+    expect(saved(h).completedTasks.length).toBe(1);
+    // the lock still lists the task: resuming the session must not start a new run
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.complete', turn(2_000));
+    expect(saved(h).completedTasks.length).toBe(1);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('a task reopened later is a new record', async () => {
+    const past = Date.now() - 3_600_000;
+    const h = metricsHarness({
+      completedTasks: [
+        { slug: 'task-m.md', batchKey: 'Batch M', durationMs: 60_000, tokensUsed: 10, completedAtMs: past },
+      ],
+      inFlightTasks: {},
+    });
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.complete', turn(1_000));
+    await closeTask(h);
+    await h.emit('turn.complete', turn(1_000));
+    expect(saved(h).completedTasks.length).toBe(2);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('the record holds the active time and the raw token classes, closing turn included', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    const usage = {
+      input_tokens: 100,
+      output_tokens: 20,
+      cache_read_input_tokens: 1_000,
+      cache_creation_input_tokens: 300,
+    };
+    await h.emit('turn.complete', { durationMs: 60_000, usage });
+    await closeTask(h);
+    await h.emit('tool.call', { tool: 'Bash', input: { command: 'python crew/crew_hook.py close' } });
+    await h.emit('turn.complete', { durationMs: 30_000, usage });
+    const [record] = saved(h).completedTasks;
+    expect(record.activeMs).toBe(90_000);
+    expect(record.tokens).toEqual({ input: 200, output: 40, cacheRead: 2_000, cacheWrite: 600 });
+    expect(record.tokensUsed).toBe(1_040);
+    expect(typeof record.durationMs).toBe('number');
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('load: old duplicates of one run collapse to the record with the most tokens', () => {
+    const start = 1_797_983_558_630;
+    const rec = (completedAtMs: number, tokensUsed: number, startedAtMs = start) => ({
+      slug: 'dup.md',
+      batchKey: 'B',
+      durationMs: completedAtMs - startedAtMs,
+      tokensUsed,
+      completedAtMs,
+    });
+    const first = rec(start + 3_211_759, 455_083);
+    const audited = [first, rec(start + 3_320_808, 33_329), rec(start + 3_324_072, 365_524)];
+    expect(parseBatchMetrics(JSON.stringify({ completedTasks: audited })).completedTasks).toEqual([first]);
+
+    const reopened = rec(start + 9_000_000, 5, start + 8_000_000);
+    expect(
+      parseBatchMetrics(JSON.stringify({ completedTasks: [...audited, reopened] })).completedTasks,
+    ).toEqual([first, reopened]);
+  });
+
+  test('load: missing file, invalid JSON or malformed entries give usable metrics', async () => {
+    const empty = { completedTasks: [], inFlightTasks: {} };
+    expect(parseBatchMetrics('')).toEqual(empty);
+    expect(parseBatchMetrics('{oops')).toEqual(empty);
+    expect(parseBatchMetrics('null')).toEqual(empty);
+    expect(parseBatchMetrics('{"completedTasks":[null],"inFlightTasks":{"a.md":null}}')).toEqual(empty);
+  });
+
+  test('ETA: active time wins over wall clock, which stays the fallback for old records', () => {
+    const wall = { slug: 'old.md', batchKey: 'M', durationMs: 900 * 60_000, tokensUsed: 1_000, completedAtMs: 1 };
+    const active = { ...wall, slug: 'new.md', activeMs: 10 * 60_000, completedAtMs: 2 };
+    const eta = (metrics: Parameters<typeof computeBatchEta>[0]['metrics'], done = 0) =>
+      computeBatchEta({
+        batchKey: 'M',
+        batchTotalTasks: 1,
+        batchDoneTasks: 0,
+        activeTaskSlug: 'cur.md',
+        activeTaskDone: done,
+        activeTaskTotal: 2,
+        metrics,
+        nowMs: 600 * 60_000,
+      }).estimatedRemainingMs;
+
+    expect(eta({ completedTasks: [wall], inFlightTasks: {} })).toBe(900 * 60_000);
+    expect(eta({ completedTasks: [wall, active], inFlightTasks: {} })).toBe(10 * 60_000);
+    expect(eta({ completedTasks: [wall, { ...active, batchKey: 'other' }], inFlightTasks: {} })).toBe(10 * 60_000);
+    // only the running task has active time: 4 min for half of it, half left
+    const inFlightTasks = {
+      'cur.md': { slug: 'cur.md', batchKey: 'M', startedAtMs: 0, tokensUsed: 10, activeMs: 4 * 60_000 },
+    };
+    expect(eta({ completedTasks: [], inFlightTasks }, 1)).toBe(4 * 60_000);
+    expect(eta({ completedTasks: [wall], inFlightTasks }, 1)).toBe(4 * 60_000);
+  });
+
+  test('subagent events: tokens count for the task, nothing else of the main turn moves', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.complete', turn(1_000, { contextTokens: 40_000 }));
+    await h.emit('turn.start', {});
+    await h.emit('tool.call', { tool: 'Agent' });
+    const refreshedAt = Date.now() - 50_000;
+    promptCacheState.lastRefreshAtMs = refreshedAt;
+    const turnCount = crewRuntimeState.turnCount;
+    const turns = turnInspectorState.turns.length;
+    const startMs = turnInspectorState.activeTurnStartMs;
+
+    await h.emit('turn.start', { agentId: 'agent-1' });
+    await h.emit('turn.complete', turn(500, { agentId: 'agent-1', contextTokens: 140_000 }));
+
+    expect(crewRuntimeState.turnCount).toBe(turnCount);
+    expect(turnInspectorState.turns.length).toBe(turns);
+    expect(turnInspectorState.activeTurnStartMs).toBe(startMs);
+    expect(turnInspectorState.activeTurnTools.get('Agent')).toBe(1);
+    expect(promptCacheState.lastRefreshAtMs).toBe(refreshedAt);
+    expect(computeTokenWeather().contextTokens).toBe(40_000);
+    const inFlight = saved(h).inFlightTasks['task-m.md'];
+    expect(inFlight.tokensUsed).toBe(1_500);
+    expect(inFlight.activeMs).toBe(60_000);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('a subagent turn never closes the task: the main turn still adds its tokens', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await closeTask(h);
+    await h.emit('turn.complete', turn(500, { agentId: 'agent-1' }));
+    expect(saved(h).completedTasks.length).toBe(0);
+    await h.emit('turn.complete', turn(1_000));
+    expect(saved(h).completedTasks.length).toBe(1);
+    expect(saved(h).completedTasks[0].tokensUsed).toBe(1_500);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('closure recorded first by another session: the closing turn is added to that record, once', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.complete', turn(1_000));
+    const mine = structuredClone(batchEtaState);
+
+    await closeTask(h);
+    batchEtaState.metrics = { completedTasks: [], inFlightTasks: {} }; // unrelated session B
+    batchEtaState.ownRun = null;
+    crewRuntimeState.activeTaskSlug = null;
+    await h.emit('turn.complete', turn(7));
+    expect(saved(h).completedTasks[0].tokensUsed).toBe(1_000);
+
+    Object.assign(batchEtaState, mine); // back in session A, a subagent then the closing turn
+    crewRuntimeState.activeTaskSlug = 'task-m.md';
+    await h.emit('turn.complete', turn(500, { agentId: 'agent-1' }));
+    await h.emit('turn.complete', turn(2_000));
+    await h.emit('turn.complete', turn(9_000)); // unrelated work afterwards
+    expect(saved(h).completedTasks.length).toBe(1);
+    expect(saved(h).completedTasks[0].tokensUsed).toBe(3_500);
+    expect(saved(h).completedTasks[0].activeMs).toBe(120_000);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  for (const withSubagent of [false, true]) {
+    test(`a task started and closed in one turn gets that turn, not the next task (subagent: ${withSubagent})`, async () => {
+      const h = metricsHarness();
+      const lockPath = 'crew/CLAUDE_CONTEXT/crew_lock.json';
+      const lock = h.files.get(lockPath) || '';
+      h.files.set(lockPath, '{"sessions":{}}');
+      h.files.delete(TASK);
+      await h.api.fs.write('crew/TODO/task-m.md', '# Task M\n- [ ] A\n');
+      await h.emit('session.start', { sessionId: 'sess-m' });
+      expect(crewRuntimeState.activeTaskSlug).toBe(null);
+
+      h.files.delete('crew/TODO/task-m.md');
+      h.files.set(lockPath, lock);
+      await h.api.fs.write(TASK, '# Task M\n- [ ] A\n');
+      await h.emit('tool.call', { tool: 'Bash', input: { command: 'crew_hook.py start' } });
+      await h.emit('tool.call', { tool: 'Read' });
+      if (withSubagent) await h.emit('turn.complete', turn(500, { agentId: 'agent-1' }));
+
+      h.files.set(lockPath, '{"sessions":{}}');
+      await h.api.fs.write('crew/CURRENT_TASKS/task-z.md', '# Task Z\n- [ ] A\n');
+      await closeTask(h);
+      await h.emit('tool.call', { tool: 'Bash', input: { command: 'crew_hook.py close' } });
+      expect(crewRuntimeState.activeTaskSlug).toBe('task-z.md');
+      await h.emit('tool.call', { tool: 'Read' });
+      await h.emit('turn.complete', turn(50_000));
+
+      const { completedTasks, inFlightTasks } = saved(h);
+      expect(completedTasks.map((t: { slug: string }) => t.slug)).toEqual(['task-m.md']);
+      expect(completedTasks[0].tokensUsed).toBe(withSubagent ? 50_500 : 50_000);
+      expect(completedTasks[0].activeMs).toBe(60_000);
+      expect(inFlightTasks['task-z.md']).toBeUndefined();
+
+      await h.emit('turn.complete', turn(3_000)); // the next turn does belong to task-z
+      expect(saved(h).inFlightTasks['task-z.md'].tokensUsed).toBe(3_000);
+      await h.emit('session.end', { sessionId: 'sess-m' });
+    });
+  }
+
+  test('a task reopened within the same session is a new run', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    crewRuntimeState.sessionStartedAtMs = Date.now() - 10_000;
+    await closeTask(h);
+    await h.emit('turn.complete', turn(1_000));
+    await new Promise((resolve) => setTimeout(resolve, 5)); // distinct timestamps
+
+    await h.api.fs.write(TASK, '# Task M\n- [ ] A\n');
+    await h.api.fs.write('crew/CLAUDE_BATCH.md', batchMd('`task-m.md`'));
+    await h.emit('tool.call', { tool: 'Bash', input: { command: 'crew_hook.py start' } });
+    await h.emit('turn.complete', turn(2_000));
+    await closeTask(h);
+    await h.emit('turn.complete', turn(4_000));
+    expect(saved(h).completedTasks.map((t: { tokensUsed: number }) => t.tokensUsed)).toEqual([1_000, 6_000]);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('an in-flight entry of the older version closes without a partial active time', async () => {
+    const startedAtMs = Date.now() - 3_600_000;
+    const h = metricsHarness({
+      completedTasks: [],
+      inFlightTasks: {
+        'task-m.md': { slug: 'task-m.md', batchKey: 'Batch M', startedAtMs, tokensUsed: 100 },
+      },
+    });
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await closeTask(h);
+    await h.emit('turn.complete', turn(1_000));
+    const [record] = saved(h).completedTasks;
+    expect(record.tokensUsed).toBe(1_100);
+    expect(record.startedAtMs).toBe(startedAtMs);
+    expect(record.activeMs).toBeUndefined();
+    expect(record.tokens).toBeUndefined();
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('batch worktree: crew state and metrics are read from the main checkout', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    const roots = { projectRoot: crewRuntimeState.projectRoot, mainRoot: crewRuntimeState.mainRoot };
+    // the worktree has no crew/ folder of its own
+    Object.assign(crewRuntimeState, { projectRoot: 'wt', mainRoot: '.' });
+    await h.emit('turn.complete', turn(1_000));
+    expect(saved(h).completedTasks.length).toBe(0);
+    expect(saved(h).inFlightTasks['task-m.md'].tokensUsed).toBe(1_000);
+    await closeTask(h);
+    await h.emit('turn.complete', turn(1_000));
+    expect(saved(h).completedTasks.length).toBe(1);
+    Object.assign(crewRuntimeState, roots);
+    await h.emit('session.end', { sessionId: 'sess-m' });
+  });
+
+  test('a task closed while this session was idle keeps its record: the next turn goes to the new task', async () => {
+    const h = metricsHarness();
+    await h.emit('session.start', { sessionId: 'sess-m' });
+    await h.emit('turn.start', {});
+    await h.emit('turn.complete', turn(1_000));
+    const idle = structuredClone(batchEtaState);
+    await closeTask(h);
+    await h.emit('turn.complete', turn(0, { durationMs: 0 })); // the owner's session records the closure
+    Object.assign(batchEtaState, idle);
+
+    const lockPath = 'crew/CLAUDE_CONTEXT/crew_lock.json';
+    h.files.set(lockPath, (h.files.get(lockPath) || '').replace('task-m.md', 'task-n.md'));
+    await h.emit('turn.start', { agentId: 'agent-1' });
+    expect(batchEtaState.ownRun?.slug).toBe('task-m.md');
+    await h.emit('turn.start', {});
+    h.files.delete('crew/TODO/task-n.md');
+    await h.api.fs.write('crew/CURRENT_TASKS/task-n.md', '# Task N\n- [ ] A\n');
+    await h.emit('tool.call', { tool: 'Bash', input: { command: 'crew_hook.py start' } });
+    await h.emit('tool.call', { tool: 'Read' });
+    await h.emit('turn.complete', turn(50_000));
+
+    expect(saved(h).completedTasks.length).toBe(1);
+    expect(saved(h).completedTasks[0].tokensUsed).toBe(1_000);
+    expect(saved(h).completedTasks[0].activeMs).toBe(60_000);
+    expect(saved(h).inFlightTasks['task-n.md'].tokensUsed).toBe(50_000);
+    await h.emit('session.end', { sessionId: 'sess-m' });
   });
 });

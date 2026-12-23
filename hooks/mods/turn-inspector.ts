@@ -10,9 +10,11 @@
 import {
   crewRuntimeState,
   crewUiState,
+  extractTurnDurationMs,
   extractTurnUsage,
   formatCompactTokens,
   formatDurationCompact,
+  isSubagentEvent,
   PANE_META,
   renderBar,
   resolvePaneRequestId,
@@ -80,6 +82,7 @@ export function registerTurnInspector(on: ModRegistrar): void {
   });
 
   on('turn.start', async (_$, e, next) => {
+    if (isSubagentEvent(e)) return next(e); // runs inside the main turn: keep its start and tools
     turnInspectorState.activeTurnStartMs = Date.now();
     turnInspectorState.activeTurnTools.clear();
     return next(e);
@@ -106,22 +109,20 @@ export function registerTurnInspector(on: ModRegistrar): void {
     const nowMs = Date.now();
     const ev = (e || {}) as Record<string, unknown>;
     const usage = extractTurnUsage(ev);
-    const explicitDuration =
-      typeof ev.durationMs === 'number'
-        ? ev.durationMs
-        : typeof ev.duration_ms === 'number'
-          ? ev.duration_ms
-          : null;
+    crewRuntimeState.totalInputTokens += usage.inputTokens;
+    crewRuntimeState.totalOutputTokens += usage.outputTokens;
+    if (isSubagentEvent(ev)) {
+      $.ui.invalidate('ui.render');
+      return next(e);
+    }
+
+    const explicitDuration = extractTurnDurationMs(ev);
     const startedAtMs =
-      turnInspectorState.activeTurnStartMs ??
-      (explicitDuration !== null ? nowMs - explicitDuration : nowMs);
-    const durationMs =
-      explicitDuration !== null ? Math.max(0, explicitDuration) : Math.max(0, nowMs - startedAtMs);
+      turnInspectorState.activeTurnStartMs ?? nowMs - (explicitDuration ?? 0);
+    const durationMs = explicitDuration ?? Math.max(0, nowMs - startedAtMs);
 
     const turnNumber = crewRuntimeState.turnCount + 1;
     crewRuntimeState.turnCount = turnNumber;
-    crewRuntimeState.totalInputTokens += usage.inputTokens;
-    crewRuntimeState.totalOutputTokens += usage.outputTokens;
 
     const record: TurnRecord = {
       turnNumber,

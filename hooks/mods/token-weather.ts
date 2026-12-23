@@ -20,6 +20,7 @@ import {
   crewUiState,
   extractTurnUsage,
   formatCompactTokens,
+  isSubagentEvent,
   renderBar,
   type ModRegistrar,
   addBandSegments,
@@ -106,6 +107,7 @@ export function formatWeatherCompact(snap: TokenWeatherSnapshot = computeTokenWe
 
 export function registerTokenWeather(on: ModRegistrar): void {
   on('turn.complete', async ($, e, next) => {
+    if (isSubagentEvent(e)) return next(e); // the gauge is the main context, not the subagent's
     const usage = extractTurnUsage(e as Record<string, unknown>);
     if (usage.contextTokens > 0) {
       tokenWeatherState.contextTokens = usage.contextTokens;

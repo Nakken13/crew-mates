@@ -820,6 +820,19 @@ export interface NormalizedTurnUsage {
   model: string;
 }
 
+/** `turn.start`/`turn.complete` also fire for subagents, with `agentId` set. Without it: a main turn. */
+export function isSubagentEvent(event: unknown): boolean {
+  const id = (event as Record<string, unknown> | null | undefined)?.agentId;
+  return typeof id === 'string' && id !== '';
+}
+
+/** Turn duration reported by the engine, or null when the event carries none. */
+export function extractTurnDurationMs(event: unknown): number | null {
+  const ev = (event || {}) as Record<string, unknown>;
+  const raw = ev.durationMs ?? ev.duration_ms;
+  return typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, raw) : null;
+}
+
 export function extractTurnUsage(
   event: Record<string, unknown> | null | undefined,
   envTtlOverride?: string,

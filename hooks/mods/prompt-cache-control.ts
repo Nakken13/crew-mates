@@ -15,6 +15,7 @@ import {
   extractTurnUsage,
   formatCompactTokens,
   formatCountdownClock,
+  isSubagentEvent,
   type ModRegistrar,
 } from './shared.ts';
 
@@ -164,6 +165,18 @@ export function registerPromptCacheControl(on: ModRegistrar): void {
     const envTtl = $.env.get('CLAUDE_CACHE_TTL');
     const usage = extractTurnUsage(e as Record<string, unknown>, envTtl);
 
+    promptCacheState.sessionCacheReadTokens += usage.cacheReadInputTokens;
+    promptCacheState.sessionCacheCreationTokens += usage.cacheCreationInputTokens;
+
+    crewRuntimeState.totalCacheReadTokens = promptCacheState.sessionCacheReadTokens;
+    crewRuntimeState.totalCacheCreationTokens = promptCacheState.sessionCacheCreationTokens;
+
+    // A subagent has its own prefix: it counts in the session totals, never in the main cache countdown.
+    if (isSubagentEvent(e)) {
+      $.ui.invalidate('ui.render');
+      return next(e);
+    }
+
     // A lone 5m write proves nothing: Claude Code writes small 5m blocks even when the prefix is on 1h.
     // So we never downgrade on observation; 5 min only via CLAUDE_CACHE_TTL=5m (session.start).
     if (usage.ttlDetected && usage.ttlSeconds >= 3600) {
@@ -174,11 +187,6 @@ export function registerPromptCacheControl(on: ModRegistrar): void {
     }
     promptCacheState.lastCacheReadTokens = usage.cacheReadInputTokens;
     promptCacheState.lastCacheCreationTokens = usage.cacheCreationInputTokens;
-    promptCacheState.sessionCacheReadTokens += usage.cacheReadInputTokens;
-    promptCacheState.sessionCacheCreationTokens += usage.cacheCreationInputTokens;
-
-    crewRuntimeState.totalCacheReadTokens = promptCacheState.sessionCacheReadTokens;
-    crewRuntimeState.totalCacheCreationTokens = promptCacheState.sessionCacheCreationTokens;
 
     if (
       usage.cacheReadInputTokens > 0 ||
