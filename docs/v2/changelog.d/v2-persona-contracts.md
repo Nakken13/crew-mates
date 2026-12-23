@@ -1,0 +1,1 @@
+- **Shorter persona reports** — the 8 agents share one report contract (decision first, reasons, risks, what was not checked, `file:line` references, target ≤ 400 words; `designer` deliverables, `comms` texts and the `manager` lint result are not counted). `manager` and `comms` now run at `effort: medium`; `ceo` and `manager` descriptions say when to call the other one instead.
