@@ -6,7 +6,7 @@
 
 **Run several Claude Code sessions on one repo without them stepping on each other.**
 
-Tasks live as Markdown files, every new session knows what is in progress, and a hook refuses writes that would collide. Eight specialist agents (CEO, architect, designer, legal…) are on call, and you can run them in parallel.
+Tasks live as Markdown files, every new session knows what is in progress, and a hook refuses writes that would collide. Specialist agents (CEO, architect, designer, SEO…) are on call, and you can run them in parallel.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](./LICENSE)
 [![Version](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2FNakken13%2Fcrew-mates%2Fmain%2F.claude-plugin%2Fplugin.json&query=%24.version&label=version&color=blue)](./CHANGELOG.md)
@@ -43,7 +43,7 @@ crew-mates is a plugin for [Claude Code](https://github.com/anthropics/claude-co
 
 ## 🎭 A crew of specialists
 
-crew-mates ships **7 specialist agents** (Claude Code subagents, called *personas* elsewhere in the docs). An eighth, read-only `reviewer`, is not a persona: `/crew-close-task` uses it for its review passes. Each has its own role, its own tools and its own answer format, so a product call, a legal doubt and a UX choice get an expert's framing instead of a generalist guess. Claude calls them when a decision has at least two real options in their domain, or when you ask for one by name.
+crew-mates ships **7 specialist agents** (Claude Code subagents, called *personas* elsewhere in the docs). An eighth, read-only `reviewer`, is not a persona: `/crew-close-task` uses it for its review passes. Each has its own role, its own tools and its own answer format, so a product call, a technical trade-off and a UX choice get an expert's framing instead of a generalist guess. Claude calls them when a decision has at least two real options in their domain, or when you ask for one by name.
 
 | Agent | Ask it when | You get |
 |---|---|---|
@@ -227,7 +227,7 @@ Everything is plain Markdown, JSON state and dependency-free code: readable, gre
 | `/crew-init` | Creates the `crew/` scaffold and project docs (`CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `SECURITY.md`, `CONTRIBUTING.md`), detects your stack and checks that no `<placeholder>` is left. | Once per project. | `/crew-init` |
 | `/crew-new-task` | Turns a request into task files with concrete `- [ ]` actions (plus `## Acceptance` and `Verification:` when the task comes from a spec), files them in a batch with their `Zone:`, then runs `crew_hook.py lint` on the result. | You have work to plan. | `/crew-new-task Add retry with backoff in backend/payments/retry.py` |
 | `/crew-start` | Picks the next collision-free task (`crew_hook.py next-task`), opens its batch in a dedicated worktree. Resumes unfinished work first. | You start or resume a session. | `/crew-start` |
-| `/crew-close-task` | Closes a finished task: review passes sized to the diff (quick, standard or deep), entry in `HISTORY.md`, test checklists in `crew/TESTS/{IA,DEV}/`, local commit of `crew/`. | The code is done. | `/crew-close-task` |
+| `/crew-close-task` | Closes a finished task: review passes sized to the diff (quick, standard or deep), a second pass limited to the corrections when a serious problem was found, entry in `HISTORY.md`, test checklists in `crew/TESTS/{IA,DEV}/`, local commit of `crew/`. | The code is done. | `/crew-close-task` |
 | `/crew-status` | Read-only health report: active batches, zone overlaps, locks, orphaned tasks or worktrees. | You wonder what is going on, or why a write was refused. | `/crew-status` |
 | `/crew-count` | Counts how many batches can run in parallel right now, with ready-to-use terminal titles. | You decide how many sessions to open. | `/crew-count` |
 | `/crew-dashboard` | Starts the optional local web dashboard (default `http://127.0.0.1:8943`). | You prefer clicking to typing. | `/crew-dashboard` |
@@ -319,7 +319,7 @@ If another session holds a lock on a file you try to edit, or your prompt cache 
 | 7 | `batch-progress.ts` | Band | Task and batch progress bars from the checkboxes of the active task and `CLAUDE_BATCH.md`; updates mid-turn. |
 | 8 | `batch-dependency-graph.ts` | Pane (`/crew-board`) | Kanban and dependency board; flags `PAUSED/` tasks, prerequisites and cross-session zone blocks. |
 | 9 | `file-lock-monitor.ts` | Band + toast | Instant red banner if the file you edit is held by another session or falls in a zone it locked. |
-| 10 | `batch-eta-cost.ts` | Band | Learns task duration and token velocity per batch to show `⏱️ ETA: ~8 min (~45k tokens left)`. |
+| 10 | `batch-eta-cost.ts` | Band | Learns task duration (active time, idle time left out) and token velocity per batch to show `⏱️ ETA: ~8 min (~45k tokens left)`. |
 | 11 | `usage-band.ts` | Band | Orange `/usage` stats (5h and 7d limits, context, cost) on the right of the band, read from `$.session.usage()`. |
 | 12 | `crew-count-band.ts` | Band | Red `Crew x/n` right after the crew radar: x = batches running (paused ones excluded), n = most you can run in parallel with the current zones (running + launchable, same count as `/crew-count`, via the plugin's own `crew_hook.py`). n moves when a batch finishes and frees its zone. Hidden while unknown or if the count fails. In collab mode only your tasks count (other devs' TODO and remote claims left out). Recounted right after a tool that touches `crew/`, and between turns when the crew state changes on disk. |
 
@@ -507,7 +507,7 @@ A task is a Markdown file and its state is the folder it is in. Finished work go
 No. The hooks are stdlib-only Python scripts and the state is Markdown and JSON in your repo. The web dashboard is optional and listens on `127.0.0.1` only.
 
 **Does it send my code anywhere?**
-No. The hooks and mods only read local files and session telemetry, and the mods spend zero LLM tokens. The one network action is optional team mode, which pushes a git ref to your own remote.
+No. The hooks and mods only work with local files and session telemetry, and the mods spend zero LLM tokens. The one network action is optional team mode, which pushes a git ref to your own remote.
 
 **Can I use it with a tool other than Claude Code?**
 No, it is built on Claude Code hooks, skills and plugins.
