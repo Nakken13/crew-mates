@@ -414,6 +414,201 @@ def test_an_unusable_store_is_reported(project):
     assert out["ok"] is False and out["error"]
 
 
+@pytest.mark.parametrize("command, family", [
+    ("git status; python -m pytest -q | tail -3", "pytest"), ("cat a && npm run lint:fix", "npm lint"), ("npm run dev", "npm run"),
+    ("git log | head", "git log"), ("grep -n 'a|pytest' b", "grep"), ('git commit -m "x; pytest y"', "git commit"),
+    ("cat <<'EOF' > a\npytest\nEOF\ngit add a", "cat"), ("cat <<EOF > a\nx\nEOF\npytest a", "pytest"),
+    ('"C:/tools/git.exe" status', "git status"), ("", "other"),
+    ("timeout 110 python -m pytest -q", "pytest"), ("timeout -k 5 2m pytest", "pytest"), ("(cd a && pytest)", "pytest"),
+    ("uv run pytest", "pytest"), ("poetry run ruff check .", "ruff"), ("cat a; if pytest; then echo ok; fi", "pytest"),
+    ("git status; python scripts/test_x.py", "python"), ("cat a; ./private-tool", "other"), ("git status \\\n  --short", "git status"),
+    ("for f in a b; do cat $f; done", "cat"), ("X=$(git status); echo $X", "git status"), ("x" * 20_000, "other")])
+def test_a_command_is_filed_under_the_check_it_runs_or_may_run(command, family):
+    assert telemetry._family(command) == family
+
+
+def test_calls_imported_by_an_older_format_get_their_new_family(project, monkeypatch):
+    project.write("s1.jsonl", _shell(project, ("Bash", {"command": "git status; pytest"}, "x")))
+    with monkeypatch.context() as older:
+        older.setattr(telemetry, "FORMAT", telemetry.FORMAT - 1)
+        older.setattr(telemetry, "_family", lambda command: "git status")
+        _import()
+    assert _import()["added"]["tools"] == 0
+    assert _rows("SELECT family, output_chars FROM telemetry_tool") == [("pytest", 1)]
+
+
+# --- snapshot ---------------------------------------------------------------
+
+def _snapshot(path, *args):
+    out = telemetry.cli(["snapshot", "--out", str(path), *args])
+    assert out["ok"], out
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _shell(project, *calls, session="s1"):
+    """Lines of tool calls made one after the other: (tool, input, output)."""
+    lines = []
+    for n, (tool, data, output) in enumerate(calls):
+        tool_id = f"{session}-t{n}"
+        lines += [project.answer(f"{session}-m{n}", 10 * n, blocks=[_call(tool_id, tool, **data)], session=session),
+                  project.result(tool_id, 10 * n + 1, output, session=session)]
+    return lines
+
+
+def test_two_snapshots_differ_only_by_their_date(project, tmp_path, monkeypatch):
+    project.write("s1.jsonl", _shell(project, ("Bash", {"command": "pytest"}, "x" * 30)))
+    first = _snapshot(tmp_path / "a.json")
+    monkeypatch.setattr(telemetry.time, "time", lambda: T0 + 10 ** 7)
+    second = _snapshot(tmp_path / "b.json")
+    assert first.pop("created_at") != second.pop("created_at")
+    assert first == second
+
+
+def test_a_snapshot_never_replaces_a_file(project, tmp_path):
+    project.write("s1.jsonl", [project.answer("m1", 1)])
+    path = tmp_path / "a.json"
+    path.write_text("precious")
+    out = telemetry.cli(["snapshot", "--out", str(path)])
+    assert out["ok"] is False and "exists" in out["error"]
+    assert path.read_text() == "precious"
+
+
+def test_a_snapshot_says_when_there_is_too_little_data(project, tmp_path):
+    for n in range(10):
+        project.write(f"s{n}.jsonl", [project.answer(f"m{n}", n, session=f"s{n}")])
+    day = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(T0 + 9))
+    assert _snapshot(tmp_path / "a.json")["enough_data"] is True
+    got = _snapshot(tmp_path / "b.json", "--until", day)  # the end of the period is excluded
+    assert got["enough_data"] is False and got["samples"]["sessions"] == 9
+
+
+def test_an_empty_snapshot_has_no_zero_in_place_of_unknown_figures(project, tmp_path):
+    got = _snapshot(tmp_path / "a.json")
+    assert got["enough_data"] is False
+    assert got["figures"]["context_per_request"] == {"value": None, "n": 0, "kind": "unavailable"}
+    assert got["figures"]["closures"]["kind"] == "unavailable"
+
+
+def test_a_snapshot_holds_no_private_text(project, tmp_path):
+    private = ["acme", "PLANT", project.root.name, _encode(project.root), str(tmp_path)]
+    project.write("s1.jsonl", [
+        *_shell(project, ("Bash", {"command": "acme-deploy PLANT"}, "PLANT"), ("Read", {"file_path": "/PLANT"}, "PLANT"),
+                ("mcp__acme__search", {"q": "PLANT"}, "PLANT"), ("AcmeTool", {}, "PLANT")),
+        project.answer("m9", 90, model="acme/model")])
+    project.write("s1/subagents/agent-a1.jsonl", [project.answer("m10", 95, agentId="a1", isSidechain=True)])
+    (project.folder() / "s1/subagents/agent-a1.meta.json").write_text('{"agentType": "acme-reviewer"}', encoding="utf-8")
+    path = tmp_path / "a.json"
+    got = _snapshot(path)
+    text = path.read_text(encoding="utf-8")
+    assert [p for p in private if p.lower() in text.lower()] == []
+    assert got["tool_output"]["main"]["by_tool"]["mcp"]["calls"] == 1
+    assert got["tool_output"]["main"]["by_tool"]["other"]["calls"] == 1
+    assert got["versions"]["claude_code"] == ["2.1.356"]
+
+
+def test_snapshot_context_figures(project, tmp_path):
+    project.write("s1.jsonl", [project.answer("m1", 1, (0, 1, 50_000, 0)), project.answer("m2", 2, (0, 1, 150_000, 0)),
+                               project.answer("m3", 3, (1, 1, 150_000, 0))])
+    project.write("s2.jsonl", [project.answer("m4", 4, (0, 1, 70_000, 0), session="s2")])
+    got = _snapshot(tmp_path / "a.json")["figures"]
+    assert got["requests_above_150k_share"] == {"value": 0.25, "n": 4, "kind": "measured"}
+    assert got["input_above_150k_share"]["value"] == round(150_001 / 420_001, 4)
+    assert got["sessions_above_150k"] == {"value": 1, "n": 2, "kind": "measured"}
+    assert got["first_request_context_median"]["value"] == 60_000
+
+
+def test_snapshot_share_of_test_output(project, tmp_path):
+    project.write("s1.jsonl", _shell(
+        project, ("Bash", {"command": "cd x && python -m pytest -q"}, "x" * 20), ("Bash", {"command": "npx eslint ."}, "x" * 10),
+        ("Bash", {"command": "cat a; python check.py"}, "x" * 30), ("Bash", {"command": "git log"}, "x" * 20), ("Read", {"file_path": "a"}, "x" * 20)))
+    got = _snapshot(tmp_path / "a.json")
+    assert got["figures"]["check_output_share_main"] == {"value": 0.3, "n": 5, "kind": "heuristic"}
+    assert got["figures"]["check_output_share_of_shell_main"]["value"] == round(30 / 80, 4)
+    assert got["figures"]["check_output_share_ceiling_main"]["value"] == 0.6  # with what may hide a test run
+    assert got["tool_output"]["main"]["shell_families"]["git"] == {"calls": 1, "chars": 20}
+
+
+def test_snapshot_repeated_commands(project, tmp_path):
+    status = ("Bash", {"command": "git status"}, "ok")
+    edit = ("Edit", {"file_path": "a", "old_string": "1", "new_string": "2"}, "ok")
+    project.write("s1.jsonl", _shell(project, status, status, edit, status, ("Bash", {"command": "git log"}, "ok")))
+    project.write("s2.jsonl", _shell(project, status, session="s2"))
+    got = _snapshot(tmp_path / "a.json")["figures"]
+    assert got["repeated_commands_main"] == {"value": 2, "n": 5, "kind": "measured"}
+    assert got["repeated_commands_without_edit_main"] == {"value": 1, "n": 5, "kind": "heuristic"}
+
+
+@pytest.mark.parametrize("second, exact, overlapping", [
+    ({"offset": 1, "limit": 10}, 1, 0), ({"offset": 10, "limit": 10}, 0, 1), ({"offset": 11, "limit": 10}, 0, 0), ({}, 0, 1)])
+def test_snapshot_repeated_reads(project, tmp_path, second, exact, overlapping):
+    read = ("Read", {"file_path": "a", "offset": 1, "limit": 10}, "text")
+    project.write("s1.jsonl", _shell(project, read, ("Read", {"file_path": "a", **second}, "text"), ("Read", {"file_path": "b"}, "text")))
+    got = _snapshot(tmp_path / "a.json")["figures"]
+    assert (got["repeated_reads_main"]["value"], got["overlapping_reads_main"]["value"]) == (exact, overlapping)
+    assert got["repeated_reads_main"]["n"] == 3
+
+
+def test_a_read_after_an_edit_of_the_file_is_not_a_repeat(project, tmp_path):
+    read = ("Read", {"file_path": "a"}, "text")
+    edit = ("Edit", {"file_path": "a", "old_string": "1", "new_string": "2"}, "ok")
+    project.write("s1.jsonl", _shell(project, read, edit, read))
+    got = _snapshot(tmp_path / "a.json")["figures"]
+    assert (got["repeated_reads_main"]["value"], got["overlapping_reads_main"]["value"]) == (0, 0)
+
+
+def test_every_persona_has_its_name_in_a_snapshot():
+    personas = {path.stem for path in (CREW.parent / ".claude" / "agents").glob("*.md")}
+    assert personas and personas <= telemetry._KNOWN_AGENTS
+
+
+def test_a_history_without_closure_in_the_period_is_a_zero(project, tmp_path):
+    project.write("s1.jsonl", [project.answer("m1", 0)])
+    (project.root / "crew" / "CLAUDE_CONTEXT" / "HISTORY.md").write_text("# H\n## a — 2020-01-01\n", encoding="utf-8")
+    got = _snapshot(tmp_path / "a.json", "--since", "2026-01-01")["figures"]
+    assert got["closures"] == {"value": 0, "n": 0, "kind": "measured"}
+    assert got["reviewer_runs_per_closure"]["kind"] == "unavailable"
+
+
+def test_a_snapshot_counts_the_transcripts_it_could_not_open(project, tmp_path, monkeypatch):
+    project.write("s1.jsonl", [project.answer("m1", 1)])
+    project.write("s2.jsonl", [project.answer("m2", 2, session="s2")])
+    read = telemetry._read_new
+
+    def locked(path, *args):
+        if path.name == "s2.jsonl":
+            raise PermissionError
+        return read(path, *args)
+
+    monkeypatch.setattr(telemetry, "_read_new", locked)
+    assert _snapshot(tmp_path / "a.json")["samples"]["unreadable_transcripts"] == 1
+
+
+def test_snapshot_reviewer_runs_per_closure(project, tmp_path):
+    day = 86400
+    project.write("s1.jsonl", [project.answer("m1", 0)])
+    for n, kind in enumerate(("reviewer", "crew-mates:reviewer", "reviewer", "Explore")):
+        project.write(f"s1/subagents/agent-a{n}.jsonl", [project.answer(f"a{n}", 3 * day + n, agentId=f"a{n}", isSidechain=True)])
+        (project.folder() / f"s1/subagents/agent-a{n}.meta.json").write_text(json.dumps({"agentType": kind}), encoding="utf-8")
+    dates = [time.strftime("%Y-%m-%d", time.localtime(T0 + d * day)) for d in (1, 3, 4)]
+    ctx = project.root / "crew" / "CLAUDE_CONTEXT"
+    (ctx / "HISTORY.md").write_text(f"# H\n<!--\n## slug — {dates[1]}\n-->\n## b — {dates[1]}\ntext\n## c — {dates[2]}\n## no date\n", encoding="utf-8")
+    (ctx / "HISTORY_ARCHIVE.md").write_text(f"## a — {dates[0]}\n", encoding="utf-8")
+    got = _snapshot(tmp_path / "a.json")
+    assert got["subagents"]["reviewer"]["runs"] == 3
+    assert got["figures"]["closures"] == {"value": 3, "n": 3, "kind": "measured"}
+    # The closure older than the first subagent transcript is left out
+    assert got["figures"]["reviewer_runs_per_closure"] == {"value": 1.5, "n": 2, "kind": "heuristic"}
+    assert got["period"]["first_subagent"] == dates[1] and got["period"]["first_main"] == time.strftime("%Y-%m-%d", time.localtime(T0))
+
+
+def test_a_snapshot_in_a_wrong_period_or_with_telemetry_off_writes_nothing(project, tmp_path, monkeypatch):
+    path = tmp_path / "a.json"
+    assert telemetry.cli(["snapshot", "--out", str(path), "--until", "nonsense"])["ok"] is False
+    monkeypatch.setattr(telemetry, "_enabled", lambda: False)
+    assert telemetry.cli(["snapshot", "--out", str(path)]) == {"ok": True, "state": "off"}
+    assert not path.exists()
+
+
 # --- speed ------------------------------------------------------------------
 
 def test_100_mb_import_and_empty_import_are_fast(project):

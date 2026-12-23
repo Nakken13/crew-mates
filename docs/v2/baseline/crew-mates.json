@@ -1,0 +1,460 @@
+{
+  "format": 1,
+  "created_at": "2026-12-23T12:20:09+00:00",
+  "enough_data": true,
+  "period": {
+    "since": null,
+    "until": "2026-12-22T23:00:00+00:00",
+    "first_main": "2026-11-30",
+    "first_subagent": "2026-12-08",
+    "last": "2026-12-22"
+  },
+  "versions": {
+    "crew_mates": "1.9.0",
+    "claude_code": [
+      "2.1.332",
+      "2.1.339",
+      "2.1.340",
+      "2.1.346",
+      "2.1.356"
+    ],
+    "collector_format": 2
+  },
+  "samples": {
+    "sessions": 35,
+    "main_requests": 939,
+    "subagent_runs": 57,
+    "subagent_requests": 310,
+    "tool_calls": 1283,
+    "unavailable_transcripts": 0,
+    "unreadable_transcripts": 0
+  },
+  "tokens": {
+    "main": {
+      "input": 2204,
+      "output": 634488,
+      "cache_read": 100251599,
+      "cache_write": 2935143,
+      "cache_write_1h": 2922389,
+      "cache_write_5m": 0
+    },
+    "subagents": {
+      "input": 636,
+      "output": 231923,
+      "cache_read": 7683795,
+      "cache_write": 1794924,
+      "cache_write_1h": 0,
+      "cache_write_5m": 1787817
+    }
+  },
+  "requests_by_model": {
+    "claude-haiku-5-5": 46,
+    "claude-opus-5-5": 479,
+    "claude-opus-5-6": 36,
+    "claude-sonnet-5-5": 688
+  },
+  "subagents": {
+    "Explore": {
+      "runs": 2,
+      "requests": 7,
+      "tokens": {
+        "input": 14,
+        "output": 2370,
+        "cache_read": 152047,
+        "cache_write": 70418,
+        "cache_write_1h": 0,
+        "cache_write_5m": 70418
+      }
+    },
+    "architect": {
+      "runs": 2,
+      "requests": 10,
+      "tokens": {
+        "input": 20,
+        "output": 7054,
+        "cache_read": 154670,
+        "cache_write": 47131,
+        "cache_write_1h": 0,
+        "cache_write_5m": 47131
+      }
+    },
+    "claude-code-guide": {
+      "runs": 2,
+      "requests": 7,
+      "tokens": {
+        "input": 14,
+        "output": 8163,
+        "cache_read": 293481,
+        "cache_write": 150388,
+        "cache_write_1h": 0,
+        "cache_write_5m": 150388
+      }
+    },
+    "fork": {
+      "runs": 1,
+      "requests": 3,
+      "tokens": {
+        "input": 10,
+        "output": 1303,
+        "cache_read": 310920,
+        "cache_write": 3609,
+        "cache_write_1h": 0,
+        "cache_write_5m": 3609
+      }
+    },
+    "general-purpose": {
+      "runs": 1,
+      "requests": 19,
+      "tokens": {
+        "input": 42,
+        "output": 12970,
+        "cache_read": 1241685,
+        "cache_write": 76029,
+        "cache_write_1h": 0,
+        "cache_write_5m": 73697
+      }
+    },
+    "manager": {
+      "runs": 3,
+      "requests": 14,
+      "tokens": {
+        "input": 28,
+        "output": 17517,
+        "cache_read": 264085,
+        "cache_write": 73975,
+        "cache_write_1h": 0,
+        "cache_write_5m": 73975
+      }
+    },
+    "reviewer": {
+      "runs": 44,
+      "requests": 244,
+      "tokens": {
+        "input": 496,
+        "output": 161360,
+        "cache_read": 5073819,
+        "cache_write": 1200811,
+        "cache_write_1h": 0,
+        "cache_write_5m": 1196036
+      }
+    },
+    "web-fetch": {
+      "runs": 2,
+      "requests": 6,
+      "tokens": {
+        "input": 12,
+        "output": 21186,
+        "cache_read": 193088,
+        "cache_write": 172563,
+        "cache_write_1h": 0,
+        "cache_write_5m": 172563
+      }
+    }
+  },
+  "tool_output": {
+    "main": {
+      "by_tool": {
+        "Agent": {
+          "calls": 56,
+          "chars": 67007
+        },
+        "AskUserQuestion": {
+          "calls": 5,
+          "chars": 1694
+        },
+        "Bash": {
+          "calls": 694,
+          "chars": 1455132
+        },
+        "Edit": {
+          "calls": 52,
+          "chars": 7639
+        },
+        "Glob": {
+          "calls": 1,
+          "chars": 1429
+        },
+        "Grep": {
+          "calls": 5,
+          "chars": 2711
+        },
+        "Monitor": {
+          "calls": 8,
+          "chars": 4966
+        },
+        "PowerShell": {
+          "calls": 4,
+          "chars": 2431
+        },
+        "Read": {
+          "calls": 43,
+          "chars": 62313
+        },
+        "Skill": {
+          "calls": 35,
+          "chars": 1262
+        },
+        "ToolSearch": {
+          "calls": 2,
+          "chars": 0
+        },
+        "Write": {
+          "calls": 24,
+          "chars": 4060
+        },
+        "other": {
+          "calls": 2,
+          "chars": 209
+        }
+      },
+      "shell_families": {
+        "check": {
+          "calls": 92,
+          "chars": 50997
+        },
+        "git": {
+          "calls": 83,
+          "chars": 112204
+        },
+        "read": {
+          "calls": 238,
+          "chars": 940071
+        },
+        "rest": {
+          "calls": 54,
+          "chars": 63319
+        },
+        "unclear": {
+          "calls": 231,
+          "chars": 290972
+        }
+      },
+      "unknown_size": 6
+    },
+    "all": {
+      "by_tool": {
+        "Agent": {
+          "calls": 56,
+          "chars": 67007
+        },
+        "AskUserQuestion": {
+          "calls": 5,
+          "chars": 1694
+        },
+        "Bash": {
+          "calls": 919,
+          "chars": 2384598
+        },
+        "Edit": {
+          "calls": 52,
+          "chars": 7639
+        },
+        "Glob": {
+          "calls": 5,
+          "chars": 3057
+        },
+        "Grep": {
+          "calls": 22,
+          "chars": 47521
+        },
+        "Monitor": {
+          "calls": 8,
+          "chars": 4966
+        },
+        "PowerShell": {
+          "calls": 4,
+          "chars": 2431
+        },
+        "Read": {
+          "calls": 71,
+          "chars": 317057
+        },
+        "Skill": {
+          "calls": 35,
+          "chars": 1262
+        },
+        "ToolSearch": {
+          "calls": 2,
+          "chars": 0
+        },
+        "WebFetch": {
+          "calls": 23,
+          "chars": 503937
+        },
+        "Write": {
+          "calls": 24,
+          "chars": 4060
+        },
+        "other": {
+          "calls": 57,
+          "chars": 3564
+        }
+      },
+      "shell_families": {
+        "check": {
+          "calls": 98,
+          "chars": 62068
+        },
+        "git": {
+          "calls": 149,
+          "chars": 642244
+        },
+        "read": {
+          "calls": 344,
+          "chars": 1264785
+        },
+        "rest": {
+          "calls": 58,
+          "chars": 74239
+        },
+        "unclear": {
+          "calls": 274,
+          "chars": 343693
+        }
+      },
+      "unknown_size": 8
+    }
+  },
+  "figures": {
+    "context_per_request": {
+      "value": 109892,
+      "n": 939,
+      "kind": "measured"
+    },
+    "first_request_context_median": {
+      "value": 58572,
+      "n": 35,
+      "kind": "measured"
+    },
+    "requests_above_150k_share": {
+      "value": 0.1651,
+      "n": 939,
+      "kind": "measured"
+    },
+    "input_above_150k_share": {
+      "value": 0.288,
+      "n": 939,
+      "kind": "measured"
+    },
+    "sessions_above_150k": {
+      "value": 10,
+      "n": 35,
+      "kind": "measured"
+    },
+    "compactions": {
+      "value": 0,
+      "n": 35,
+      "kind": "measured"
+    },
+    "active_ms": {
+      "value": 29217473,
+      "n": 149,
+      "kind": "measured"
+    },
+    "check_output_share_main": {
+      "value": 0.0317,
+      "n": 931,
+      "kind": "heuristic"
+    },
+    "check_output_share_of_shell_main": {
+      "value": 0.035,
+      "n": 698,
+      "kind": "heuristic"
+    },
+    "check_output_share_ceiling_main": {
+      "value": 0.2123,
+      "n": 931,
+      "kind": "heuristic"
+    },
+    "largest_tenth_of_shell_calls_share_main": {
+      "value": 0.5177,
+      "n": 698,
+      "kind": "measured"
+    },
+    "shell_calls_above_10k_chars_main": {
+      "value": 23,
+      "n": 698,
+      "kind": "measured"
+    },
+    "repeated_commands_main": {
+      "value": 2,
+      "n": 698,
+      "kind": "measured"
+    },
+    "repeated_commands_without_edit_main": {
+      "value": 2,
+      "n": 698,
+      "kind": "heuristic"
+    },
+    "repeated_reads_main": {
+      "value": 0,
+      "n": 43,
+      "kind": "measured"
+    },
+    "overlapping_reads_main": {
+      "value": 1,
+      "n": 43,
+      "kind": "heuristic"
+    },
+    "check_output_share_all": {
+      "value": 0.0185,
+      "n": 1283,
+      "kind": "heuristic"
+    },
+    "check_output_share_of_shell_all": {
+      "value": 0.026,
+      "n": 923,
+      "kind": "heuristic"
+    },
+    "check_output_share_ceiling_all": {
+      "value": 0.1212,
+      "n": 1283,
+      "kind": "heuristic"
+    },
+    "largest_tenth_of_shell_calls_share_all": {
+      "value": 0.4964,
+      "n": 923,
+      "kind": "measured"
+    },
+    "shell_calls_above_10k_chars_all": {
+      "value": 49,
+      "n": 923,
+      "kind": "measured"
+    },
+    "repeated_commands_all": {
+      "value": 2,
+      "n": 923,
+      "kind": "measured"
+    },
+    "repeated_commands_without_edit_all": {
+      "value": 2,
+      "n": 923,
+      "kind": "heuristic"
+    },
+    "repeated_reads_all": {
+      "value": 0,
+      "n": 71,
+      "kind": "measured"
+    },
+    "overlapping_reads_all": {
+      "value": 2,
+      "n": 71,
+      "kind": "heuristic"
+    },
+    "closures": {
+      "value": 18,
+      "n": 18,
+      "kind": "measured"
+    },
+    "reviewer_runs_per_closure": {
+      "value": 2.9333,
+      "n": 15,
+      "kind": "heuristic"
+    },
+    "reviewer_share_of_subagent_cache_write": {
+      "value": 0.669,
+      "n": 310,
+      "kind": "measured"
+    }
+  }
+}

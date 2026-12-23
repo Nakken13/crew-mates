@@ -7,10 +7,12 @@ command, a path or an output. The transcript format is undocumented: a file that
 the expected fields is reported `unavailable` instead of giving wrong numbers.
 Not in the transcripts, hence unknown: the tokens spent by a compaction, and the original size of
 an output replaced by a hook or a mod.
-Command: `telemetry import [--project DIR] [--transcript FILE] | summary [--since] [--session]`.
+Command: `telemetry import [--project DIR] [--transcript FILE] | summary [--since] [--session]
+| snapshot --out FILE [--since] [--until]`.
 """
 import argparse
 import collections
+import contextlib
 import datetime
 import functools
 import hashlib
@@ -19,12 +21,14 @@ import os
 import pathlib
 import re
 import secrets
+import statistics
 import time
 
 import crewlib
-from crewlib import store
+from crewlib import doctor, store
 
-FORMAT = 1  # raise it when the parser reads more: every file is then read again
+SHELLS = ("Bash", "PowerShell")
+FORMAT = 2  # raise it when the parser reads more: every file is then read again
 MAX_BAD_SHARE = 0.05
 TOKENS = ("input", "output", "cache_read", "cache_write", "cache_write_1h", "cache_write_5m")
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
@@ -35,22 +39,35 @@ MARKERS_RE = re.compile(rb'"assistant"|"tool_result"|"turn_duration"|"compact_bo
 
 _SEPARATOR_RE = re.compile(r"&&|\|\||[;|\n]")
 _ASSIGNMENT_RE = re.compile(r"\w+=\S*")
-_PREFIXES = {"sudo", "time", "env", "command", "npx", "bunx", "exec", "nohup"}
-_SETUP = {"cd", "export", "set", "source", "pushd"}
+_SUBSHELL_RE = re.compile(r"^\s*(?:(?:\w+=)?\$?\(\s*)*")  # `(cd a`, `X=$(git status`
+_PREFIXES = {"sudo", "time", "env", "command", "npx", "bunx", "exec", "nohup", "do", "then", "else", "elif", "if", "while", "until", "!", "{"}
+_SETUP = set("""cd export set source pushd popd for done fi case esac [ [[ } true false exit return break continue wait unset trap shift
+local""".split())
 # A command outside these lists is stored as `other`: its name could say something private.
-_PROGRAMS = set("""awk bash bun cargo cat chmod claude cmake cp curl deno diff docker dotnet echo eslint find gh git go gradle
-grep head jest jq kubectl ls make mkdir mv mvn mypy node npm perl pip playwright pnpm poetry powershell prettier printf
-psql pwd pwsh py pytest python python3 rg rm ruby ruff sed sh sleep sort sqlite3 tail tar tee terraform test touch tsc
-uv vite vitest wc wget which xargs yarn""".split())
+_PROGRAMS = set("""awk basename bash bun cargo cat chmod claude cmake cp curl cut date deno diff dirname docker dotnet du echo eslint
+find gh git go gradle grep head jest jq kubectl ls make mkdir mv mvn mypy node npm perl pip playwright pnpm poetry powershell prettier printf
+psql pwd pwsh py pytest python python3 rg rm ruby ruff sed sh sleep sort sqlite3 stat tail tar tee terraform test touch tr tsc
+uniq uv vite vitest wc wget which xargs yarn""".split())
+_SCRIPT_RUNNERS = ("npm", "pnpm", "yarn", "bun")  # `npm run lint` is a lint
 _SUBCOMMANDS = {
     "git": set("""add am apply bisect blame branch checkout cherry-pick clean clone commit config diff fetch grep init log
 ls-files merge mv pull push rebase remote reset restore rev-parse rm show stash status switch tag worktree""".split()),
     "gh": {"api", "issue", "pr", "release", "repo", "run", "workflow"},
-    **dict.fromkeys(("npm", "pnpm", "yarn", "bun"), {"add", "build", "ci", "install", "lint", "run", "start", "test"}),
+    **dict.fromkeys(_SCRIPT_RUNNERS, {"add", "build", "ci", "install", "lint", "run", "start", "test"}),
     "cargo": {"build", "check", "clippy", "fmt", "run", "test"},
     "go": {"build", "mod", "run", "test", "vet"},
     "docker": {"build", "compose", "exec", "logs", "ps", "run"},
 }
+# Commands that run tests, a build or a linter
+_CHECKS = {"cmake", "eslint", "gradle", "jest", "make", "mvn", "mypy", "playwright", "prettier", "pytest", "ruff", "tsc", "vitest",
+           "cargo build", "cargo check", "cargo clippy", "cargo fmt", "cargo test", "docker build", "go build", "go test", "go vet",
+           *(f"{tool} {action}" for tool in _SCRIPT_RUNNERS for action in ("build", "lint", "test"))}
+# May run some: only the name of the program is known
+_UNCLEAR = {"other", "bash", "bun", "deno", "docker", "docker compose", "docker exec", "docker run", "dotnet", "node", "npm", "perl", "pnpm", "poetry",
+            "powershell", "pwsh", "py", "python", "python3", "ruby", "sh", "uv", "vite", "xargs", "yarn",
+            *(f"{tool} run" for tool in (*_SCRIPT_RUNNERS, "cargo", "go"))}
+_HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)(\w++)\1(.*?)^[ \t]*\2[ \t]*$", re.DOTALL | re.MULTILINE)
+_QUOTED_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 
 
 def tables():
@@ -115,21 +132,45 @@ def _hash(salt, data):
 
 
 def _family(command):
-    """Name of the first real command (`git status`, `pytest`), `other` when it is not a known one."""
-    for part in _SEPARATOR_RE.split(command[:4000]):
-        words = part.split()
-        while words and (_ASSIGNMENT_RE.fullmatch(words[0]) or words[0] in _PREFIXES):
+    """Name of the first command that runs tests, a build or a linter (`pytest`): its output is what a digest would shorten.
+    Else of the first one that may do so (`python`, `other`), else of the first real command (`git status`)."""
+    if len(command) >= 20_000 or command.count("<<") >= 100:  # too long to be taken apart: what it runs is not known
+        return "other"
+    # Neither the text given to a command nor a quoted argument is a command
+    plain = _HEREDOC_RE.sub(lambda m: m[3].split("\n")[0] + "\n", command.replace("\\\n", " "))
+    plain = _QUOTED_RE.sub(lambda m: "_" if re.search(r"[\s;|&]", m[0]) else m[0], plain)
+    names = [name for name in map(_part_family, _SEPARATOR_RE.split(plain)) if name]
+    return min(names, key=lambda n: 0 if n in _CHECKS else 1 if n in _UNCLEAR else 2, default="other")  # the first one of the best rank
+
+
+def _part_family(part):
+    """Name of one simple command, `other` when it is not a known one, None when it is only shell syntax or setup."""
+    words = _SUBSHELL_RE.sub("", part).rstrip(") \t\r").split()
+    while words:
+        if words[0] == "timeout":  # `timeout -k 5 110 pytest`
+            words = words[1:]
+            while words and re.fullmatch(r"-.*|[\d.]+[smhd]?", words[0]):
+                words.pop(0)
+        elif words[:2] in (["uv", "run"], ["poetry", "run"]) and len(words) > 2 and not words[2].startswith("-"):
+            words = words[2:]
+        elif words[0] in _PREFIXES or _ASSIGNMENT_RE.fullmatch(words[0]):
             words.pop(0)
-        if not words or words[0] in _SETUP or words[0].startswith("#"):
-            continue
-        program = re.split(r"[/\\]", words[0].strip("\"'"))[-1].lower().removesuffix(".exe")
-        if program in ("python", "python3", "py") and len(words) > 2 and words[1] == "-m" and words[2] in _PROGRAMS:
-            return words[2]
-        if program not in _PROGRAMS:
-            return "other"
-        sub = next((w for w in words[1:] if w in _SUBCOMMANDS.get(program, ())), None)
-        return f"{program} {sub}" if sub else program
-    return "other"
+        else:
+            break
+    if not words or words[0] in _SETUP or words[0].startswith("#"):
+        return None
+    program = re.split(r"[/\\]", words[0].strip("\"'"))[-1].lower().removesuffix(".exe")
+    if program in ("python", "python3", "py") and len(words) > 2 and words[1] == "-m" and words[2] in _PROGRAMS:
+        return words[2]
+    if program not in _PROGRAMS:
+        return "other"
+    known = _SUBCOMMANDS.get(program)
+    if not known:
+        return program
+    subs = [w for w in (word.split(":")[0] for word in words[1:]) if w in known]
+    if program in _SCRIPT_RUNNERS and subs[:1] == ["run"]:
+        subs = subs[1:] or subs  # `npm run lint` is a lint
+    return f"{program} {subs[0]}" if subs else program
 
 
 def _text_of(content):
@@ -185,6 +226,7 @@ class _Chunk:
             self.bad += 1
             self.version = _name(line.get("version")) or self.version
             return
+        self.version = self.version or _name(line.get("version"))
         split = _dict(usage.get("cache_creation"))
         self.requests.append((mid, self.project, session, self.agent, at, model, _name(line.get("effort")), *tokens,
                               _count(split.get("ephemeral_1h_input_tokens")), _count(split.get("ephemeral_5m_input_tokens"))))
@@ -198,7 +240,7 @@ class _Chunk:
         if not tool_id or not tool:
             return
         command, target = data.get("command"), data.get("file_path") or data.get("notebook_path")
-        is_command = tool in ("Bash", "PowerShell") and isinstance(command, str)
+        is_command = tool in SHELLS and isinstance(command, str)
         if is_command:  # the description is free text that changes from one call to the next
             data = {**{k: v for k, v in data.items() if k != "description"}, "command": " ".join(command.split())}
         self.tools.append((
@@ -225,10 +267,10 @@ class _Chunk:
 
     def save(self, db):
         """Write the rows; {kind: number of new ones}."""
-        def requests():
-            return db.execute("SELECT count(*) FROM telemetry_request").fetchone()[0]
+        def count(table):
+            return db.execute(f"SELECT count(*) FROM telemetry_{table}").fetchone()[0]
 
-        before = requests()  # the row count of an upsert includes the updated rows
+        before = count("request"), count("tool")  # the row count of an upsert includes the updated rows
         db.executemany(
             "INSERT INTO telemetry_request(id, project, session, agent, at, model, effort, input, output, cache_read, cache_write,"
             " cache_write_1h, cache_write_5m) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET"
@@ -236,12 +278,14 @@ class _Chunk:
             + ", ".join(f" {c} = max({c}, excluded.{c})" for c in ("input", "output", "cache_read", "cache_write")) + ","
             + ", ".join(f" {c} = coalesce(max({c}, excluded.{c}), {c}, excluded.{c})" for c in ("cache_write_1h", "cache_write_5m")),
             self.requests)
-        tools = db.executemany("INSERT OR IGNORE INTO telemetry_tool(id, project, session, agent, request, at, tool, family, input_hash, target_hash,"
-                               " range_start, range_limit) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", self.tools)
+        db.executemany("INSERT INTO telemetry_tool(id, project, session, agent, request, at, tool, family, input_hash, target_hash,"
+                       " range_start, range_limit) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+                       # Only the way to name a command changes from one format to the next
+                       " ON CONFLICT(id) DO UPDATE SET family = excluded.family WHERE family IS NOT excluded.family", self.tools)
         db.executemany("UPDATE telemetry_tool SET output_chars = ?, error = ?, output_hash = CASE tool WHEN 'Read' THEN ? END WHERE id = ?",
                        self.results)
         events = db.executemany("INSERT OR IGNORE INTO telemetry_event VALUES (?,?,?,?,?)", self.events)
-        return {"requests": requests() - before, "tools": max(tools.rowcount, 0), "events": max(events.rowcount, 0)}
+        return {"requests": count("request") - before[0], "tools": count("tool") - before[1], "events": max(events.rowcount, 0)}
 
 
 # --- location ---------------------------------------------------------------
@@ -389,7 +433,7 @@ def _read_new(path, known, fresh, agent, salt):
     lines, bad, results = known.lines + chunk.lines, known.bad + chunk.bad, known.results + len(chunk.results)
     available = bad <= MAX_BAD_SHARE * lines and (lines > 0 or results == 0)
     return chunk, known._replace(offset=offset, size=size, lines=lines, bad=bad, results=results, available=int(available),
-                                 version=None if available else chunk.version or known.version)
+                                 version=known.version or chunk.version if available else chunk.version or known.version)
 
 
 def _salt(st):
@@ -480,13 +524,29 @@ def import_new(root, transcript=None):
 
 # --- summary ----------------------------------------------------------------
 
-def _since(text):
+def _since(text, option="--since"):
     """Epoch seconds of `YYYY-MM-DD` (local midnight), an ISO date and time, or `<n>d` (last n days)."""
     days = re.fullmatch(r"(\d{1,5})d", text)
     at = time.time() - int(days[1]) * store.DAY_SEC if days else _time(text)
     if at is None:
-        raise ValueError(f"--since: expected YYYY-MM-DD or <n>d, got {text!r}")
+        raise ValueError(f"{option}: expected YYYY-MM-DD or <n>d, got {text!r}")
     return at
+
+
+@contextlib.contextmanager
+def _reader(root):
+    """(store, rows(sql, args), project hash); OSError when the store cannot tell."""
+    with store.open(tables) as st:
+        def rows(sql, args=()):
+            found = st.read(sql, args)
+            if found is None:
+                raise OSError(st.reason)
+            return found
+
+        salt = _salt(st)
+        if not salt:
+            raise OSError(st.reason or "local store unavailable")
+        yield st, rows, _hash(salt, _real(_roots(root)[0]))
 
 
 def summary(root, since=None, session=None):
@@ -497,22 +557,12 @@ def summary(root, since=None, session=None):
         return {"ok": False, "error": str(exc)}
     # None when a request does not give the figure: a partial sum would look complete
     sums = ", ".join(f"CASE WHEN count({c}) = count(*) THEN sum({c}) END" for c in TOKENS)
-    with store.open(tables) as st:
-        def rows(sql, args=None):
-            found = st.read(sql, params if args is None else args)
-            if found is None:
-                raise OSError(st.reason)
-            return found
+    try:
+        with _reader(root) as (st, rows, project):
+            def per(column):
+                return {name: {"requests": n, **dict(zip(TOKENS, tokens))} for name, n, *tokens in
+                        rows(f"SELECT {column} AS name, count(*), {sums} FROM telemetry_request WHERE {where} GROUP BY name ORDER BY name", params)}
 
-        def per(column):
-            return {name: {"requests": n, **dict(zip(TOKENS, tokens))} for name, n, *tokens in
-                    rows(f"SELECT {column} AS name, count(*), {sums} FROM telemetry_request WHERE {where} GROUP BY name ORDER BY name")}
-
-        try:
-            salt = _salt(st)
-            if not salt:
-                raise OSError(st.reason or "local store unavailable")
-            project = _hash(salt, _real(_roots(root)[0]))
             where, params = "project = ?", [project]
             if after is not None:
                 where += " AND at >= ?"
@@ -520,10 +570,10 @@ def summary(root, since=None, session=None):
             if session:
                 where += " AND session = ?"
                 params.append(session)
-            requests, sessions, *tokens = rows(f"SELECT count(*), count(DISTINCT session), {sums} FROM telemetry_request WHERE {where}")[0]
+            requests, sessions, *tokens = rows(f"SELECT count(*), count(DISTINCT session), {sums} FROM telemetry_request WHERE {where}", params)[0]
             tools = {}
             for tool, family, *values in rows("SELECT tool, family, count(*), total(error), total(output_chars), sum(output_chars IS NULL)"
-                                              f" FROM telemetry_tool WHERE {where} GROUP BY tool, family ORDER BY tool, family"):
+                                              f" FROM telemetry_tool WHERE {where} GROUP BY tool, family ORDER BY tool, family", params):
                 figures = dict(zip(("calls", "errors", "output_chars", "unknown_size"), map(int, values)))
                 entry = tools.setdefault(tool, {**dict.fromkeys(figures, 0), "families": {}})
                 for name, value in figures.items():
@@ -531,13 +581,13 @@ def summary(root, since=None, session=None):
                 if family:
                     entry["families"][family] = figures
             events = {kind: (n, ms) for kind, n, ms in
-                      rows(f"SELECT kind, count(*), sum(duration_ms) FROM telemetry_event WHERE {where} GROUP BY kind")}
+                      rows(f"SELECT kind, count(*), sum(duration_ms) FROM telemetry_event WHERE {where} GROUP BY kind", params)}
             by_model = per("model")
             by_agent = per("CASE WHEN agent IS NULL THEN 'main' ELSE coalesce(agent_type, 'unknown agent') END")
             unavailable = _unavailable(st, project)
             skipped = rows("SELECT total(bad) FROM telemetry_file WHERE project = ? AND available", (project,))
-        except OSError as exc:
-            return {"ok": False, "error": str(exc)}
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
     turns, active_ms = events.get("turn", (None, None))  # some sessions do not record them
     state = ("partial" if unavailable else "ok") if requests else ("unavailable" if unavailable else "empty")
     return {"ok": True, "state": state, "requests": requests, "sessions": sessions,
@@ -545,6 +595,256 @@ def summary(root, since=None, session=None):
             "turns": turns, "active_ms": active_ms,
             "compactions": {"count": events.get("compaction", (0, 0))[0], "tokens": "unknown"},
             "skipped_lines": int(skipped[0][0]), "unavailable": unavailable}
+
+
+# --- snapshot ---------------------------------------------------------------
+
+SNAPSHOT_FORMAT = 1
+MIN_SESSIONS = 10
+LONG_CONTEXT = 150_000
+BIG_OUTPUT = 10_000
+WRITERS = ("Edit", "MultiEdit", "NotebookEdit", "Write")
+# Any other name may be that of a private tool, agent or model: counted under `mcp` or `other`.
+_KNOWN_TOOLS = {*SHELLS, *WRITERS, "Agent", "AskUserQuestion", "Glob", "Grep", "LSP", "Monitor", "Read", "SendMessage", "Skill", "Task",
+                "TaskStop", "TodoWrite", "ToolSearch", "WebFetch", "WebSearch", "Workflow"}
+_KNOWN_AGENTS = {"Explore", "Plan", "claude", "claude-code-guide", "fork", "general-purpose", "statusline-setup", "web-fetch", "architect", "ceo",
+                 "comms", "designer", "manager", "reviewer", "seo", "social"}
+_MODEL_RE = re.compile(r"claude-[a-z0-9.-]{1,40}")
+_FAMILY_GROUPS = {
+    "read": set("awk cat cut find grep head jq ls rg sed sort tail tr uniq wc".split()),
+    "check": _CHECKS,
+    "unclear": _UNCLEAR,
+}
+
+
+def _group(family):
+    """Kind of command: `git`, `read`, `check` (test, build, lint), `unclear` or `rest`."""
+    family = family or "other"
+    if family.split()[0] == "git":
+        return "git"
+    return next((group for group, names in _FAMILY_GROUPS.items() if family in names), "rest")
+
+
+def _agent_label(kind):
+    kind = (kind or "unknown").removeprefix("crew-mates:")
+    return kind if kind in _KNOWN_AGENTS or kind == "unknown" else "other"
+
+
+def _day(at):
+    return None if at is None else datetime.date.fromtimestamp(at).isoformat()
+
+
+def _figure(value, n, kind="measured"):
+    """`n`: sample size. Without any sample there is no figure, not a zero."""
+    if not n or value is None:
+        return {"value": None, "n": n, "kind": "unavailable"}
+    return {"value": round(value, 4) if isinstance(value, float) else value, "n": n, "kind": kind}
+
+
+def _share(part, whole, n, kind="measured"):
+    return _figure(part / whole if whole else None, n, kind)
+
+
+def _token_sums(requests):
+    """Totals by class; None when a request does not give the figure."""
+    values = {name: [getattr(r, name) for r in requests] for name in TOKENS}
+    return {name: None if not v or None in v else sum(v) for name, v in values.items()}
+
+
+def _repeats(tools):
+    """Calls already made by the same conversation in the same session: commands (all, and those without
+    a file edited in between) and reads of a file not edited since (same range, overlapping range)."""
+    found = collections.Counter()
+    last_edit, edited, commands, reads = {}, {}, {}, collections.defaultdict(list)
+    for n, call in enumerate(tools):  # in time order
+        if call.tool in WRITERS:
+            last_edit[call.session] = edited[call.session, call.target_hash] = n
+        elif call.tool in SHELLS:
+            key = (call.session, call.agent, call.input_hash)
+            if key in commands:
+                found["commands"] += 1
+                found["commands_without_edit"] += commands[key] > last_edit.get(call.session, -1)
+            commands[key] = n
+        elif call.tool == "Read" and call.target_hash and not call.error:
+            start = call.range_start or 1
+            end = start + call.range_limit if call.range_limit else float("inf")
+            since = edited.get((call.session, call.target_hash), -1)
+            before = reads[call.session, call.agent, call.target_hash]
+            valid = [r for r in before if r[0] > since]
+            if any(r[1:] == (start, end, call.output_hash) for r in valid):
+                found["reads"] += 1
+            elif any(r[1] < end and start < r[2] for r in valid):
+                found["overlapping_reads"] += 1
+            before.append((n, start, end, call.output_hash))
+    return found
+
+
+def _tool_output(tools):
+    """Sizes in characters by tool and by kind of command."""
+    by_tool, families = {}, {}
+    for call in tools:
+        name = call.tool if call.tool in _KNOWN_TOOLS else "mcp" if call.tool.startswith("mcp__") else "other"
+        places = [by_tool.setdefault(name, collections.Counter())]
+        if call.tool in SHELLS:
+            places.append(families.setdefault(_group(call.family), collections.Counter()))
+        for place in places:
+            place.update(calls=1, chars=call.output_chars or 0)
+    return {"by_tool": {k: dict(by_tool[k]) for k in sorted(by_tool)}, "shell_families": {k: dict(families[k]) for k in sorted(families)},
+            "unknown_size": sum(call.output_chars is None for call in tools)}
+
+
+def _tool_figures(tools, output, scope):
+    shell = [call for call in tools if call.tool in SHELLS]
+    reads = sum(call.tool == "Read" for call in tools)
+    total = sum(entry["chars"] for entry in output["by_tool"].values())
+    shell_total = sum(entry["chars"] for entry in output["shell_families"].values())
+    check, unclear = (output["shell_families"].get(group, {}).get("chars", 0) for group in ("check", "unclear"))
+    sizes = sorted((call.output_chars or 0 for call in shell), reverse=True)
+    repeats = _repeats(tools)
+    return {f"{name}_{scope}": figure for name, figure in {
+        # heuristic: the whole output of a call that also runs a check is counted as check output
+        "check_output_share": _share(check, total, len(tools), "heuristic"),
+        "check_output_share_of_shell": _share(check, shell_total, len(shell), "heuristic"),
+        "check_output_share_ceiling": _share(check + unclear, total, len(tools), "heuristic"),
+        "largest_tenth_of_shell_calls_share": _share(sum(sizes[:-(-len(sizes) // 10)]), shell_total, len(shell)),
+        "shell_calls_above_10k_chars": _figure(sum(size > BIG_OUTPUT for size in sizes), len(shell)),
+        "repeated_commands": _figure(repeats["commands"], len(shell)),
+        # heuristic: an edit made by a command is not seen
+        "repeated_commands_without_edit": _figure(repeats["commands_without_edit"], len(shell), "heuristic"),
+        "repeated_reads": _figure(repeats["reads"], reads),
+        "overlapping_reads": _figure(repeats["overlapping_reads"], reads, "heuristic"),
+    }.items()}
+
+
+def _context_figures(requests):
+    """Figures on the size of the context; `requests`: those of the main conversations, in time order."""
+    contexts, first, longest = [], {}, collections.Counter()
+    for r in requests:
+        size = r.input + r.cache_read + r.cache_write
+        contexts.append(size)
+        first.setdefault(r.session, size)
+        longest[r.session] = max(longest[r.session], size)
+    above = [size for size in contexts if size > LONG_CONTEXT]
+    return {
+        "context_per_request": _figure(round(statistics.fmean(contexts)) if contexts else None, len(contexts)),
+        "first_request_context_median": _figure(round(statistics.median(first.values())) if first else None, len(first)),
+        "requests_above_150k_share": _share(len(above), len(contexts), len(contexts)),
+        "input_above_150k_share": _share(sum(above), sum(contexts), len(contexts)),
+        "sessions_above_150k": _figure(sum(size > LONG_CONTEXT for size in longest.values()), len(longest)),
+    }
+
+
+def _closure_days(root):
+    """Dates of the entries of the task history and its archive, None when there is no history."""
+    hook = crewlib._hook()
+    folder = hook._resolve_main_root(pathlib.Path(root)) / "crew" / "CLAUDE_CONTEXT"
+    files = [path for new in ("HISTORY.md", "HISTORY_ARCHIVE.md") for path in (folder / new, folder / hook.LEGACY_NAMES[new]) if path.is_file()]
+    if not files:
+        return None
+    texts = (hook._HISTORIQUE_COMMENT_RE.sub("", hook._read_task(path)) for path in files)
+    headers = (hook._HISTORIQUE_DATE_RE.match(m["rest"]) for text in texts for m in hook._HISTORIQUE_HEADER_RE.finditer(text))
+    return [m["date"] for m in headers if m]
+
+
+def _versions(files, sessions):
+    """Version of this engine, and those of Claude Code that started the transcripts; `files`: their (name, version)."""
+    found = {version for name, version in files if name and name.split("/")[0].removesuffix(".jsonl") in sessions
+             and version and re.fullmatch(r"\d[\w.-]{0,30}", version)}
+    return {"crew_mates": _name(doctor._plugin_version(doctor.ENGINE.parent)),
+            "claude_code": sorted(found, key=lambda v: [int(n) for n in re.findall(r"\d+", v)]), "collector_format": FORMAT}
+
+
+_Request = collections.namedtuple("_Request", ("session", "agent", "agent_type", "at", "model", *TOKENS))
+_Call = collections.namedtuple(
+    "_Call", "session agent at tool family input_hash target_hash range_start range_limit output_chars output_hash error")
+
+
+def _measure(root, after, before, unreadable):
+    """Content of a snapshot, its date excepted. `unreadable`: number of transcripts that could not be opened. Raises OSError when the store cannot tell."""
+    with _reader(root) as (st, rows, project):
+        where = "WHERE project = ? AND at >= ? AND at < ?"
+        params = (project, after if after is not None else 0, before if before is not None else 1e12)
+        requests, tools = ([kind(*r) for r in rows(f"SELECT {', '.join(kind._fields)} FROM {table} {where} ORDER BY at, id", params)]
+                           for kind, table in ((_Request, "telemetry_request"), (_Call, "telemetry_tool")))
+        events = {kind: (n, ms) for kind, n, ms in
+                  rows(f"SELECT kind, count(*), sum(duration_ms) FROM telemetry_event {where} GROUP BY kind", params)}
+        unavailable = len(_unavailable(st, project))
+        files = rows("SELECT name, version FROM telemetry_file WHERE project = ? AND available", (project,))
+
+    main, others = [r for r in requests if r.agent is None], [r for r in requests if r.agent is not None]
+    sessions = {r.session for r in main}
+    agents = {}
+    for r in others:
+        agents.setdefault(_agent_label(r.agent_type), []).append(r)
+    subagents = {kind: {"runs": len({r.agent for r in found}), "requests": len(found), "tokens": _token_sums(found)}
+                 for kind, found in sorted(agents.items())}
+    models = collections.Counter(r.model if _MODEL_RE.fullmatch(r.model) else "other" for r in requests)
+    main_tools = [call for call in tools if call.agent is None]
+    output = {"main": _tool_output(main_tools), "all": _tool_output(tools)}
+    turns, active_ms = events.get("turn", (0, None))
+
+    first_agent = _day(others[0].at) if others else None
+    days = _closure_days(root)
+    if days is not None:  # a day is in the period when it starts before the end
+        end = None if before is None else _day(before - 1)
+        days = [d for d in days if (after is None or d >= _day(after)) and (end is None or d <= end)]
+    reviewer = subagents.get("reviewer", {"runs": 0, "tokens": {}})
+    # Subagent transcripts are purged earlier: older closures would lower the ratio
+    comparable = [d for d in days or [] if first_agent and d >= first_agent]
+    agent_writes = sum(r.cache_write for r in others)
+    return {
+        "enough_data": len(sessions) >= MIN_SESSIONS,
+        "period": {"since": _iso(after), "until": _iso(before), "first_main": _day(main[0].at) if main else None, "first_subagent": first_agent,
+                   "last": _day(requests[-1].at) if requests else None},
+        "versions": _versions(files, {r.session for r in requests}),
+        "samples": {"sessions": len(sessions), "main_requests": len(main), "subagent_runs": len({r.agent for r in others}),
+                    "subagent_requests": len(others), "tool_calls": len(tools), "unavailable_transcripts": unavailable, "unreadable_transcripts": unreadable},
+        "tokens": {"main": _token_sums(main), "subagents": _token_sums(others)},
+        "requests_by_model": dict(sorted(models.items())),
+        "subagents": subagents,
+        "tool_output": output,
+        "figures": {
+            **_context_figures(main),
+            "compactions": _figure(events.get("compaction", (0,))[0], len(sessions)),
+            "active_ms": _figure(active_ms, turns),
+            **_tool_figures(main_tools, output["main"], "main"),
+            **_tool_figures(tools, output["all"], "all"),
+            # A history without any entry in the period is a known zero
+            "closures": _figure(None, 0) if days is None else {"value": len(days), "n": len(days), "kind": "measured"},
+            "reviewer_runs_per_closure": _figure(reviewer["runs"] / len(comparable) if comparable else None, len(comparable), "heuristic"),
+            "reviewer_share_of_subagent_cache_write": _share(reviewer["tokens"].get("cache_write") or 0, agent_writes, len(others)),
+        },
+    }
+
+
+def _iso(at):
+    return None if at is None else datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat(timespec="seconds")
+
+
+def snapshot(root, out, since=None, until=None):
+    """Write the aggregates of a period to a new file, after an import. Nothing in it names the project."""
+    path = pathlib.Path(out)
+    exists = {"ok": False, "error": f"{path} exists: a snapshot is never replaced, choose another name"}
+    if path.exists():
+        return exists
+    try:
+        after = _since(since) if since else None
+        before = _since(until, "--until") if until else None
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    done = import_new(root)
+    if not done["ok"]:
+        return done
+    try:
+        content = {"format": SNAPSHOT_FORMAT, "created_at": _iso(time.time()), **_measure(root, after, before, len(done["unreadable"]))}
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps(content, indent=2) + "\n")
+    except FileExistsError:  # written meanwhile
+        return exists
+    except OSError as exc:
+        return {"ok": False, "error": str(exc)}
+    return {"ok": True, "file": str(path), "enough_data": content["enough_data"], "samples": content["samples"], "unreadable": done["unreadable"]}
 
 
 def cli(argv):
@@ -555,10 +855,16 @@ def cli(argv):
     show = actions.add_parser("summary", help="totals of what was imported")
     show.add_argument("--since", help="YYYY-MM-DD or <n>d")
     show.add_argument("--session", help="session id")
-    for action in (load, show):
+    snap = actions.add_parser("snapshot", help="write the aggregates of a period to a new file")
+    snap.add_argument("--out", required=True, help="JSON file to create, never replaced")
+    snap.add_argument("--since", help="YYYY-MM-DD or <n>d")
+    snap.add_argument("--until", help="end of the period, excluded: same forms as --since")
+    for action in (load, show, snap):
         action.add_argument("--project", help="another project (default: this one, with its worktrees)")
     args = parser.parse_args(argv)
     if not _enabled():
         return {"ok": True, "state": "off"}
     root = pathlib.Path(args.project or crewlib.main_root())
+    if args.action == "snapshot":
+        return snapshot(root, args.out, args.since, args.until)
     return import_new(root, args.transcript) if args.action == "import" else summary(root, args.since, args.session)
