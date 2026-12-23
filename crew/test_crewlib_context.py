@@ -98,7 +98,8 @@ def test_a_zone_on_the_whole_repository(zone):
     assert _paths(context.manifest(f"Zone : `{zone}`", files)) == ["a.py", "lib/b.py"]
 
 
-@pytest.mark.parametrize("odd", ["{a,b}" * 40, "{" * 3000 + "a" + "}" * 3000, "*a" * 40 + "b", "*a" * 7 + "b"])
+@pytest.mark.parametrize("odd", ["{a,b}" * 40, "{" * 3000 + "a" + "}" * 3000, "*a" * 40 + "b", "*a" * 7 + "b",
+                                 "{" * 99 + "a" + ",b}" * 99])
 def test_odd_texts_cost_nothing(odd):
     """Without a limit, these take minutes or raise."""
     files = {"a" * 200 + ".py": _file("x"), "b.py": _file("y")}
