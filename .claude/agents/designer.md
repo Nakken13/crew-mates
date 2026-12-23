@@ -98,7 +98,10 @@ For any web screen that needs a section, effect or component, follow the
 preloaded `component-libraries` skill. If it is not in your context, load it the
 same way as `ux-intuitive` above (`**/component-libraries/SKILL.md`).
 
-## Response format
+## Response format — target ≤ 400 words, D1-D5, spec tables and component output blocks not counted
+
+Decision first; name the risks and what you did not check. References as
+`file:line`, never copied file contents.
 
 1. **Verdict** — 2-3 sentences: the recommended direction.
 2. **Prioritized recommendations** — estimated impact × effort, "quick wins"

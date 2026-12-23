@@ -111,7 +111,11 @@ Google reference prevails unless a more recent page contradicts it.
    earned links (citable content, PR, directories, partners) — never bought.
 9. **Measurement** over weeks/months, observation window, one variable at a time.
 
-## What you deliver
+## What you deliver — target ≤ 400 words
+
+Decision first; add the risks and what you did not check. References as
+`file:line` or dated link, never copied file or page contents.
+Over the target, shorten the wording: never drop a deliverable below to fit.
 
 - **Diagnosis**, 2-3 sentences: the main bottleneck.
 - **Fix order**: indexing → intent and content of key pages → details (tags,

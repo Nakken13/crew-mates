@@ -73,7 +73,11 @@ dated watch above.
    pass to `manager`). A conversion is measured to the end of the journey:
    tracked link, landing, sign-up.
 
-## What you deliver
+## What you deliver — target ≤ 400 words
+
+Decision first; add the risks and what you did not check. References as
+`file:line` or dated link, never copied file or page contents.
+Over the target, shorten the wording: never drop a deliverable below to fit.
 
 - **Diagnosis up front**, 2-3 sentences: the main bottleneck (no push, hook
   that drops, middle that loses people, ending with no reason to share,
