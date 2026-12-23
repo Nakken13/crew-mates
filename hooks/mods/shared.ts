@@ -874,11 +874,12 @@ export function extractTurnUsage(
   const contextWindow = explicitWindow > 0 ? explicitWindow : is1M ? 1_000_000 : 200_000;
 
   const cacheCreationDetail = usageObj.cache_creation as Record<string, unknown> | undefined;
-  const ephemeral1h = num(cacheCreationDetail?.ephemeral_1h_input_tokens);
+  // The turn.complete event carries the 1h/5m split flat on `usage`; the raw API nests it in `cache_creation`.
+  const ephemeral1h = num(cacheCreationDetail?.ephemeral_1h_input_tokens ?? usageObj.ephemeral_1h_input_tokens);
   const rawTtl = String(
     envTtlOverride ?? e.cacheTtl ?? e.cache_ttl ?? usageObj.cache_ttl ?? '',
   ).toLowerCase();
-  const ephemeral5m = num(cacheCreationDetail?.ephemeral_5m_input_tokens);
+  const ephemeral5m = num(cacheCreationDetail?.ephemeral_5m_input_tokens ?? usageObj.ephemeral_5m_input_tokens);
   const is1hTtl = ephemeral1h > 0 || rawTtl === '1h' || rawTtl === '3600' || rawTtl === '60m';
   const is5mTtl = ephemeral5m > 0 || rawTtl === '5m' || rawTtl === '300' || rawTtl === '5min';
   // TTL actually observed (1h/5m write seen, or explicit value); otherwise unknown: do not guess 5 min.

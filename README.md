@@ -305,7 +305,7 @@ If another session holds a lock on a file you try to edit, or your prompt cache 
 
 | # | Mod (`hooks/mods/`) | Surface | What it does (100% local) |
 |---|---|---|---|
-| 1 | `prompt-cache-control.ts` | Pane (`/crew-ui cache`) + toast | Tracks prompt-cache TTL (`1h` default, `5 min` only via `CLAUDE_CACHE_TTL=5m`), a live countdown, read/write token counters, hit rate and a `< 60s` expiry warning. |
+| 1 | `prompt-cache-control.ts` | Pane (`/crew-ui cache`) + toast | Shows the prompt-cache TTL and expiry reported by Claude Code as a live countdown (estimated and marked `~` on versions that do not report them), the likely cause of the last miss, read/write token counters, hit rate and a `< 60s` expiry warning. |
 | 2 | `token-weather.ts` | Band + toast | Context gauge, emoji + digits (`☀️ 13%  20k/150k`): ☀️ <50%, ⛅ 50–74%, ⛈️ 75–89%, 🚨 ≥90%. Hidden until a turn reports the real size, and again right after `/clear`. |
 | 3 | `turn-inspector.ts` | Pane (`/crew-turns`) | Per-turn log: tokens, cache, deduplicated tool calls, duration, context bar. |
 | 4 | `stack-viewer.ts` | Pane (`/crew-stack`) | Tree of everything active in the session, annotated with source and priority (`P1` local override to `P3` plugin or docs). |
@@ -407,7 +407,7 @@ All optional.
 
 | Variable | Values | Effect |
 |---|---|---|
-| `CLAUDE_CACHE_TTL` | `5m` \| `1h` | Forces the prompt-cache countdown window when it is not auto-detected from `ephemeral_1h_input_tokens`. |
+| `CLAUDE_CACHE_TTL` | `5m` \| `1h` | Prompt-cache TTL to assume when Claude Code does not report it (default `1h`). |
 | `CREW_HOOK_PROFILE` | `minimal` | Skips the `PreToolUse` gate (`Stop` and `SessionEnd` keep syncing indexes and locks). |
 | `CREW_SESSION_DIGEST` | `off` | Disables the read-only `SessionStart` digest. |
 | `CREW_DASHBOARD_DIR` | `<path>` | Overrides where `crew/dashboard.bat` looks for `scripts/dashboard/server.py`. |
