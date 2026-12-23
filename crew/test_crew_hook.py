@@ -750,11 +750,11 @@ def test_session_end_purges_context_state_without_alert(repo, monkeypatch, capsy
     assert "S1" not in h.load_locks()["warned"]["context"]
 
 
-def _run_stop(monkeypatch, capsys, session_id="S1"):
+def _run_stop(monkeypatch, capsys, session_id="S1", event="Stop"):
     """Invokes h.main() like the real Stop hook: stdin = JSON payload,
     stdout captured (possible decision JSON if the turn is blocked).
     No transcript_path -> check_context_budget no-op."""
-    payload = {"hook_event_name": "Stop", "session_id": session_id}
+    payload = {"hook_event_name": event, "session_id": session_id}
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
     h.main()
     out = capsys.readouterr().out.strip()

@@ -35,7 +35,7 @@ On PreToolUse (matcher Bash|Edit|Write|MultiEdit, see gate_pretooluse):
 Never breaks the turn: any internal error -> silent exit 0 (except the
 deliberate exit(2) block of gate_pretooluse).
 """
-import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib
+import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib
 
 def _project_root(start):
     """Project root for `start`: the outermost crew project (`crew/CLAUDE_CONTEXT`)
@@ -385,6 +385,36 @@ def rotate_historique(now_dt, months=HISTORIQUE_ROTATE_MONTHS):
     with archive.open("a", encoding="utf-8") as fh:
         fh.write(head + archived)
     return slugs
+
+
+def _crewlib(name):
+    """Module `crewlib.<name>`, None if it cannot be imported (old manual clone without the package).
+    The only way this file reaches `crewlib`, always lazily: the PreToolUse path must stay cheap."""
+    try:
+        # Run as a script, this file is `__main__`: without this, crewlib would execute it a second time.
+        sys.modules.setdefault("crew_hook", sys.modules[__name__])
+        return importlib.import_module(f"crewlib.{name}")
+    except Exception:
+        return None
+
+
+def _record_events(rows):
+    """Task events for the usage attribution (crewlib/events.py). `rows()` -> [(event, slug, session, batch)],
+    called here so that computing them cannot fail the caller either. Use it once the operation has succeeded
+    and outside LocksMutex. An opening is turned into `reopen` by the log. Never raises, never prints: an event may be lost, a start or a closure may not."""
+    try:
+        known = [r for r in rows() if r[2]]
+        events = _crewlib("events") if known else None
+        if events:
+            opening = any(r[0] in ("start", "resume") for r in known)
+            events.record(known, _history_slugs() if opening else ())
+    except Exception:
+        pass
+
+
+def _batch_of(slug, sections):
+    section = find_section_for(slug, sections)
+    return _batch_key(section["header"]) if section else None
 
 
 class LocksMutex:
@@ -873,7 +903,9 @@ def _claim_resume_lock(slug, session_id):
     triggered any check — neither lock nor collision.
     Preventive (before the session starts editing the task), not
     retroactive like the Stop check. See `_claim_lock` for details."""
-    _claim_lock(slug, session_id, "resume")
+    sections = load_sections()
+    _claim_lock(slug, session_id, "resume", sections)
+    _record_events(lambda: [("resume", slug, session_id, _batch_of(slug, sections))])
 
 
 def _claim_git_mv_lock(slug, session_id, sections):
@@ -1053,7 +1085,8 @@ def gate_pretooluse(payload):
     both write to `crew_lock.json` (under mutex, see `_claim_resume_lock`/
     `_claim_git_mv_lock`) — needed for the `git mv` because from a batch
     worktree the Stop hook (ROOT-anchored) never sees that move (see task
-    fix-worktree-gitmv-lock-registration-gap); only the generic scan
+    fix-worktree-gitmv-lock-registration-gap), then, once the claim is made, to
+    the event log (`_record_events`); only the generic scan
     (`rm`/`mv`/`cp`/redirection) stays read-only."""
     tool_name = payload.get("tool_name")
     tool_input = payload.get("tool_input") or {}
@@ -1095,6 +1128,8 @@ def gate_pretooluse(payload):
             sys.exit(2)
         if session_id:
             _claim_git_mv_lock(slug, session_id, sections)
+            from_paused = f"{DIRS['PAUSED'].name}/{slug}" in command.replace("\\", "/")
+            _record_events(lambda: [("resume" if from_paused else "start", slug, session_id, _batch_key(section["header"]))])
 
     for p in _extract_candidate_paths(command):
         _gate_check_path(p, session_id, locks, sections)
@@ -1404,6 +1439,38 @@ def _closure_commit_scope(slug):
             continue
         paths.append(rel)
     return sorted(set(paths))
+
+
+def _ending_events(held, ended, still_open, closed_slugs):
+    """Events of the tasks that stopped being worked on. `held`: {session: lock entry} before this turn's
+    purges; `ended`: {slug: session to blame if nobody held it}; `still_open`: those known not to be closed.
+    Without a history entry, a task that is gone (renamed, deleted) was not closed either: `pause`."""
+    history = _history_slugs() if ended.keys() - still_open else set()
+    rows = []
+    for slug, fallback in ended.items():
+        owners = {sid: info for sid, info in held.items() if slug in (info.get("tasks") or [])}
+        for sid, info in (owners or {fallback: {}}).items():
+            closed = slug not in still_open and (
+                slug[:-3] in closed_slugs or slug in history
+                or bool(info.get("worktree"))
+                and slug in _history_slugs(MAIN_ROOT / info["worktree"] / "crew" / "CLAUDE_CONTEXT"))
+            rows.append(("close" if closed else "pause", slug, sid, info.get("batch")))
+    return rows
+
+
+def _ended_in_worktree(info):
+    """(paused, closed) tasks of a lock entry, as its worktree shows them. A tracked task moves there only:
+    until the batch is merged, the main checkout still shows it where it was."""
+    crew = MAIN_ROOT / (info.get("worktree") or "") / "crew"
+    if not info.get("worktree") or not crew.is_dir():
+        return [], []
+    tasks = info.get("tasks") or []
+    paused = [t for t in tasks if (crew / "PAUSED" / t).is_file()]
+    left = set(tasks) - _task_slugs(crew / "TODO", crew / "CURRENT_TASKS", crew / "PAUSED")
+    closed = left & _history_slugs(crew / "CLAUDE_CONTEXT") if left else set()
+    if closed:  # untracked task still in progress here: an entry known here too is an older closure
+        closed -= _task_slugs(DIRS["CURRENT_TASKS"], DIRS["PAUSED"]) & _history_slugs()
+    return paused, sorted(closed)
 
 
 def closed_slugs_with_history(finished):
@@ -1781,11 +1848,13 @@ _PATH_EXTS = {"md", "py", "ts", "tsx", "js", "jsx", "mjs", "json", "yml", "yaml"
               "sh", "ps1", "bat", "txt", "cfg", "ini", "rs", "go", "java", "kt", "swift", "sql", "lock", "xml"}
 
 
-def _history_slugs():
+def _history_slugs(ctx=None):
     """`<slug>.md` of every `## <slug> — date` heading of the history and its archive (comments skipped,
-    same heading rule as rotate_historique_entries)."""
+    same heading rule as rotate_historique_entries). `ctx`: CLAUDE_CONTEXT of another checkout."""
     out = set()
-    for f in (history_file(), history_archive_file()):
+    files = (history_file(), history_archive_file()) if ctx is None else [
+        ctx / name for new in ("HISTORY.md", "HISTORY_ARCHIVE.md") for name in (new, LEGACY_NAMES[new])]
+    for f in files:
         for m in _HISTORIQUE_HEADER_RE.finditer(_HISTORIQUE_COMMENT_RE.sub("", _read_task(f))):
             head = m.group("rest").split()[0].strip("`*")
             if head:
@@ -3437,10 +3506,13 @@ def start_task(slug, session_id=None):
         return fail(err)
     if not reused:
         undo.append(lambda: _remove_worktree(wt, branch if branch_new else None))
+    # moved earlier in the worktree only (tracked task): the main checkout still shows it in TODO/
+    resumed = resume or (pathlib.Path(wt) / "crew" / "CURRENT_TASKS" / slug).is_file()
     if not resume:
         err = _move_task_file(slug, wt)
         if err:
             return fail(err)
+    _record_events(lambda: [("resume" if resumed else "start", slug, session_id, _batch_key(section["header"]))])
     return {"ok": True, "task": slug, "action": "resume" if resume else "start",
             "batch": _batch_key(section["header"]), "worktree": wt, "worktree_reused": reused, "branch": branch,
             "claimed": claimed, "warnings": warnings,
@@ -3621,9 +3693,11 @@ def main():
 
     with LocksMutex():
         locks = load_locks()
+        held = json.loads(json.dumps(locks["sessions"]))  # as they were before the purges below
         for sid in purge_stale_locks(locks, now_dt):
             entries.append(f"- {now} ⚠️ **expired lock (>6h) purged (session `{sid}`)**")
-        for slug in purge_closed_task_locks(locks):
+        closed_elsewhere = purge_closed_task_locks(locks)
+        for slug in closed_elsewhere:
             entries.append(f"- {now} 🧹 **lock of a task closed outside the main checkout purged**: `{slug}`")
 
         # Finished task: leaves the `tasks` of ALL the sessions that held it
@@ -3641,9 +3715,12 @@ def main():
                 if not info["tasks"]:
                     del sessions[sid]
 
+        paused = set(paused_now) if prev else set()
+        opened = []
         if hook_event == "SessionEnd":
             if session_id:
-                locks.get("sessions", {}).pop(session_id, None)
+                left = locks.get("sessions", {}).pop(session_id, None) or {}
+                paused |= set(left.get("tasks") or [])
         else:
             # `started_for_collision` is the subset of `started` that THIS
             # session really owns (or that nobody owns yet) —
@@ -3683,6 +3760,10 @@ def main():
                 # so this replay only refreshes `since`.
                 for f in started_for_collision:
                     _register_task_lock(f, session_id, locks, now_dt, sections)
+                # A task already held was recorded when its lock was taken, unless paused since; without `prev`, every
+                # task looks started.
+                opened = [f for f in started_for_collision
+                          if prev and (f in resumed or slug_sessions.get(f) != session_id)]
                 # Also refreshes the lock already held by THIS session if it
                 # still has active tasks (Case A resume via _claim_resume_lock,
                 # or simply a long session): without this, purge_stale_locks
@@ -3694,6 +3775,15 @@ def main():
 
         save_locks(locks)
         regen_batch_locks_md(sections, locks, active)
+
+    def turn_events():
+        wt_paused, wt_closed = _ended_in_worktree(held.get(session_id) or {})
+        still_open = (paused | set(wt_paused)) - set(wt_closed) | (finished & cur_t)  # cur_t: back to the backlog
+        ended = {**dict.fromkeys(closed_elsewhere),
+                 **dict.fromkeys(sorted({*finished, *wt_closed, *still_open}), session_id)}
+        return _ending_events(held, ended, still_open, closed_slugs) + [
+            ("resume" if f in resumed else "start", f, session_id, _batch_of(f, sections)) for f in sorted(opened)]
+    _record_events(turn_events)
 
     zone_warnings, zone_blocking = check_zone_overlaps(
         sections, in_progress_task_slugs(locks, now_dt), locks, session_id=session_id)
