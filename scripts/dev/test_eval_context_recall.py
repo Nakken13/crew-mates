@@ -9,6 +9,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import eval_context_recall as ev  # noqa: E402 - makes crewlib importable
 import crewlib  # noqa: E402
+from test_crewlib_store import _git  # noqa: E402
 
 
 @pytest.fixture
@@ -19,13 +20,6 @@ def repo(tmp_path, monkeypatch):
     root.mkdir()
     _git(root, "init", "-q", "-b", "main")
     return root
-
-
-def _git(root, *args):
-    r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
-                        "-c", "core.autocrlf=false", "-c", "core.hooksPath=", *args],
-                       cwd=root, capture_output=True, stdin=subprocess.DEVNULL, timeout=60, check=True)
-    return r.stdout.decode("utf-8").strip()
 
 
 def _commits(root, *history):
@@ -92,7 +86,7 @@ def test_the_past_agrees_with_the_engine(repo, monkeypatch):
                          "web/main.ts": 'import {x} from "@/x"\n', "web/src/x.ts": "export const x = 1\n"}),
         ("both", {"a.py": "import d\n", "b.py": "b = 1\n"}),
         ("tested", {"a.py": "a = 9\n", "d.py": "d = 9\n", "web/tsconfig.json": "{}"}))
-    _git(repo, "reset", "-q", "--hard", parent)
+    _git(repo, "-c", "core.autocrlf=false", "reset", "-q", "--hard", parent)
     assert ev.index.update()["state"] == "ok"
     engine = {p: f for p, f in ev.index.view()["files"].items() if not p.startswith("crew/")}
     case = _case(repo, commit, commit)
@@ -136,6 +130,7 @@ def test_references(repo):
     case = _case(repo, commit)
     assert ev.listed(case, ev.same_folder(case)) == ["x/b.py"]
     assert ev.listed(case, ev.title_words(case)) == ["y/d.py", "y/door.py"]
+    assert ev.listed(case, ev.title_words(case, symbols=False)) == ["y/door.py"]
 
 
 def test_measures_of_a_list_without_any_useful_file(repo):
@@ -152,8 +147,26 @@ def test_measures_of_a_list_without_any_useful_file(repo):
     (100, 0.6, 0.45, "go"), (100, 0.59, 0.1, "no-go"), (100, 0.9, 0.8, "no-go"), (29, 1, 0, "not conclusive"),
     (30, 1, 0, "go")])
 def test_decision(total, ours, best, expected):
-    newer = {"suggested files": ours, "same folder": best, "title words": 0}
+    newer = {"suggested files": ours, "same folder": best, "title words": 0, "title words, paths only": 1}
     assert ev.decide(total, {m: {"median recall": r} for m, r in newer.items()}) == expected
+
+
+def test_tuning_keeps_only_real_gains():
+    points = {kind: ev.context.WEIGHTS[kind][0] for kind in ("test", "import")}
+
+    def qualities(tries):
+        """Better with 4 times the points of `test`; with twice those of `import`, by less than the minimum."""
+        return [(0.5 + 0.1 * (w["test"][0] == 4 * points["test"])
+                 + ev.MIN_GAIN / 2 * (w["import"][0] == 2 * points["import"]), 0) for w in tries]
+    assert ev._tune(qualities, lambda line: None) == {"test": 4 * points["test"]}
+
+
+def test_tuning_sees_the_older_half_only(monkeypatch, capsys):
+    seen = []
+    monkeypatch.setattr(ev, "cases", lambda root, rev: ["old 1", "old 2", "new 1", "new 2"])
+    monkeypatch.setattr(ev, "tune", lambda half: seen.extend(half) or {})
+    ev.main(["--tune"])
+    assert seen == ["old 1", "old 2"] and "none" in capsys.readouterr().out
 
 
 def test_tuning_restores_the_weights(repo):
@@ -166,7 +179,7 @@ def test_tuning_restores_the_weights(repo):
 def test_same_figures_twice_and_nothing_written(repo, monkeypatch):
     monkeypatch.setattr(ev.index.store, "open", None)
     _commits(repo, ("start", BASE), *BOTH[:3])
-    _git(repo, "reset", "-q", "--hard")
+    _git(repo, "-c", "core.autocrlf=false", "reset", "-q", "--hard")
     (repo / "a.py").write_text("edited", encoding="utf-8")
     (repo / "untracked.py").write_text("x", encoding="utf-8")
 

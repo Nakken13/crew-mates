@@ -18,6 +18,7 @@ import pathlib
 import posixpath
 import statistics
 import sys
+import types
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "crew"))
@@ -83,14 +84,6 @@ def _contents(root, blobs):
     return found
 
 
-class _PastFile:
-    def __init__(self, data):
-        self.data = data
-
-    def read_text(self, encoding):
-        return self.data.decode(encoding)
-
-
 class _PastRoot:
     """What the resolver reads of a checkout (tsconfig.json), taken from the past instead."""
 
@@ -98,7 +91,7 @@ class _PastRoot:
         self.blobs, self.contents = blobs, contents
 
     def __truediv__(self, path):
-        return _PastFile(self.contents[self.blobs[path]])
+        return types.SimpleNamespace(read_text=self.contents[self.blobs[path]].decode)
 
 
 def _is_config(path):
@@ -124,26 +117,26 @@ def cases(root, rev=LAST_COMMIT, limit=MAX_CASES):
     """Usable commits of the history of `rev`, oldest first, at most the `limit` most recent."""
     log = _log(root, rev)
     parents = {commit: above for commit, above, _ in log}
-    changed = {}
-    for ids in index._chunks([commit for commit, *_ in log], 100):
-        changed.update(index._read_commits(root, ids))
-    # More than needed: mirrors and generated files are only known once the trees are read.
-    wanted = [(c, above[0], title) for c, above, title in log if len(above) == 1 and len(changed.get(c, ())) in range(2, 61)]
-    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:  # each one waits for Git
-        trees = list(pool.map(lambda item: _tree(root, item[1]), wanted))
-    kept = []
-    for (commit, parent, title), blobs in zip(wanted, trees):
-        real = [p for p in changed[commit] if _source(p, blobs.keys() | set(changed[commit])) == p]
-        real = [p for p in real if not (p.startswith("crew/") and p.endswith("/INDEX.md"))]  # written by the hook
-        if len(real) in FILES:
-            kept.append((commit, parent, title, [p for p in real if p in blobs], blobs))
-    kept = [k for k in kept if len(k[3]) > 1]  # nothing can be found among files that do not exist yet
-
-    found = []
-    while kept and len(found) < limit:  # generated files are left out by content, which may leave too few
-        batch, kept = kept[:limit - len(found)], kept[limit - len(found):]
+    changed = index._read_commits(root, list(parents))
+    # Mirrors are only known once the trees are read. The engine reads no path of a commit above MAX_COMMIT_FILES.
+    wanted = [(c, above[0], title) for c, above, title in log if len(above) == 1 and len(changed.get(c, ())) >= FILES[0]]
+    kept, found = _usable(root, wanted, changed), []
+    while batch := list(itertools.islice(kept, limit - len(found))):  # generated files are left out by content
         found += _build(root, batch, parents, changed)
     return found[::-1]
+
+
+def _usable(root, wanted, changed):
+    """(commit, parent, title, files that existed, tree) of the usable commits, newest first."""
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:  # each one waits for Git
+        for group in index._chunks(wanted, 4 * WORKERS):  # no tree is read once the sample is full
+            for (commit, parent, title), blobs in zip(group, pool.map(lambda item: _tree(root, item[1]), group)):
+                known = blobs.keys() | set(changed[commit])
+                real = [p for p in changed[commit] if _source(p, known) == p
+                        and not (p.startswith("crew/") and p.endswith("/INDEX.md"))]  # written by the hook
+                old = [p for p in real if p in blobs]
+                if len(real) in FILES and len(old) > 1:  # nothing can be found among files that do not exist yet
+                    yield commit, parent, title, old, blobs
 
 
 def _build(root, batch, parents, changed):
@@ -199,19 +192,23 @@ def same_folder(case):
     return _entries([p for p in case.files if posixpath.dirname(p) == folder], "same folder")
 
 
-def title_words(case):
-    """Files whose path or symbols share words with the title, most words first."""
+def title_words(case, symbols=True):
+    """Files whose path, or symbols, share words with the title, most words first."""
     words = context._words(case.title)
-    common = {p: len(words & context._words(" ".join([p, *(s.name for s in f.symbols)]))) for p, f in case.files.items()}
+    common = {p: len(words & context._words(" ".join([p, *(s.name for s in f.symbols if symbols)])))
+              for p, f in case.files.items()}
     return _entries(sorted((p for p in common if common[p]), key=lambda p: (-common[p], p)), "words of the title")
 
 
-METHODS = {"suggested files": suggested, "same folder": same_folder, "title words": title_words}
+REFERENCES = {"same folder": same_folder, "title words": title_words}
+# Shown but not used by the decision: added once the result was known.
+METHODS = {"suggested files": suggested, **REFERENCES,
+           "title words, paths only": lambda case: title_words(case, symbols=False)}
 
 
-def listed(case, entries, budget=context.BUDGET):
+def listed(case, entries):
     """Paths that the command shows for these entries: mirrors as their source, without the file given."""
-    text = context.render(entries, budget)["text"]
+    text = context.render(entries)["text"]
     shown = (line.split(" | ")[0].removesuffix(" (new)") for line in text.split("\n")[:-1])
     return [p for p in dict.fromkeys(_source(p, case.blobs) for p in shown) if p != case.seed]
 
@@ -226,11 +223,11 @@ def measure(case, entries):
 def summary(results):
     """Median and mean recall, mean precision, median rank of the first useful file (a list without any
     counts as the worst), share of lists without any, mean length."""
-    first = statistics.median(r.first or float("inf") for r in results)
     return {"median recall": statistics.median(r.recall for r in results),
             "mean recall": statistics.fmean(r.recall for r in results),
             "mean precision": statistics.fmean(r.precision for r in results),
-            "median first": first, "none": sum(r.first is None for r in results) / len(results),
+            "median first": statistics.median(r.first or float("inf") for r in results),
+            "none": sum(r.first is None for r in results) / len(results),
             "mean length": statistics.fmean(len(r.listed) for r in results)}
 
 
@@ -243,9 +240,8 @@ def decide(total, newer):
     """`newer`: {method: summary} on the newer half."""
     if total < MIN_CASES:
         return "not conclusive"
-    recall = {method: figures["median recall"] for method, figures in newer.items()}
-    ours = recall.pop("suggested files")
-    return "go" if ours >= GO_RECALL and round(ours - max(recall.values()), 9) >= GO_MARGIN else "no-go"
+    ours, best = newer["suggested files"]["median recall"], max(newer[r]["median recall"] for r in REFERENCES)
+    return "go" if ours >= GO_RECALL and round(ours - best, 9) >= GO_MARGIN else "no-go"
 
 
 # --- weights ----------------------------------------------------------------
@@ -312,7 +308,7 @@ def report(found):
         for method, s in figures[name].items():
             lines.append(f"| {method} | {s['median recall']:.2f} | {s['mean recall']:.2f} | {s['mean precision']:.2f} | "
                          f"{s['median first']:g} | {s['none']:.0%} | {s['mean length']:.1f} |")
-    lines += ["", "decision: " + (decide(len(found), figures["newer"]) if found else "not conclusive")]
+    lines += ["", "decision: " + decide(len(found), figures.get("newer"))]
     if found:
         lines += ["", "worst cases of the newer half:"]
         worst = sorted(results["suggested files"], key=lambda r: (r.recall, -len(r.case.truth), r.case.commit))[:5]
