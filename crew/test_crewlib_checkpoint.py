@@ -454,6 +454,26 @@ def test_a_forged_commit_id_is_unreadable(plain, head):
     assert out["ok"] is False and "unreadable" in out["error"]
 
 
+@pytest.mark.parametrize("name", ["//nowhere.invalid/share/x", "../x", "a/../../x", "/x"])
+def test_a_forged_file_name_is_unreadable(plain, name):
+    entry = {"at": 1, "notes": {}, "worktree": str(plain), "head": None, "files": {name: None}}
+    _write(plain, "crew/.local/checkpoints/t.json", json.dumps({"checkpoints": [entry]}))
+    out = _show()
+    assert out["ok"] is False and "unreadable" in out["error"]
+
+
+def test_the_known_path_is_used_not_the_saved_one(repo, monkeypatch):
+    """`link/..` is not the same folder for the system and as text."""
+    _save(repo)
+    data = _saved(repo)
+    data["checkpoints"][0]["worktree"] = str(repo / "src") + os.sep + ".."
+    _write(repo, "crew/.local/checkpoints/t.json", json.dumps(data))
+    ran, real = [], checkpoint.gitstate._git
+    monkeypatch.setattr(checkpoint.gitstate, "_git", lambda cwd, *a, **k: ran.append(str(cwd)) or real(cwd, *a, **k))
+    assert _show()["freshness"] == "fresh"
+    assert set(ran) == {str(repo)}
+
+
 def test_git_never_runs_in_a_folder_that_is_not_a_checkout_of_the_project(repo, monkeypatch):
     _save(repo)
     data = _saved(repo)
@@ -467,6 +487,17 @@ def test_git_never_runs_in_a_folder_that_is_not_a_checkout_of_the_project(repo, 
         out = _show()
         assert out["freshness"] == "worktree missing" and "not a checkout" in out["reason"]
     assert ran == []
+
+
+def test_a_lock_naming_a_foreign_folder_is_ignored(plain, monkeypatch):
+    (plain.parent / "foreign").mkdir()
+    seen, real = [], pathlib.Path.is_dir
+    monkeypatch.setattr(pathlib.Path, "is_dir", lambda path: seen.append(path) if "nowhere" in str(path) else real(path))
+    for folder in ("../foreign", "//nowhere.invalid/share", 5):
+        h.save_locks({"sessions": {"s": {"tasks": ["t.md"], "worktree": folder}}})
+        _save(plain)
+        assert _saved(plain)["checkpoints"][0]["worktree"] == str(plain)
+    assert seen == []
 
 
 def test_a_worktree_no_session_holds_is_still_a_checkout(repo):
@@ -643,6 +674,7 @@ def test_a_save_applies_the_retention(plain):
 
 def test_a_task_reopened_in_its_batch_worktree_is_kept(plain):
     _write(plain.parent / "wt", "crew/CURRENT_TASKS/t2.md", "# t2\n")
+    _write(plain, ".git/worktrees/wt/gitdir", f"{(plain.parent / 'wt' / '.git').as_posix()}\n")
     h.save_locks({"sessions": {"s": {"tasks": ["t2.md"], "worktree": "../wt"}}})
     _old(plain, "t2")
     _history(plain, ("t2", _days_ago(30)))

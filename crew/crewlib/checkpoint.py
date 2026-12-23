@@ -154,9 +154,9 @@ def _roots():
 def _worktrees():
     """[(tasks, existing worktree)] of the running sessions, from the locks."""
     main = pathlib.Path(crewlib.main_root()).resolve()
-    found = [(s.get("tasks") or [], (main / s["worktree"]).resolve())
-             for s in crewlib._hook().load_locks()["sessions"].values() if s.get("worktree")]
-    return [(tasks, path) for tasks, path in found if path.is_dir()]
+    found = [(s.get("tasks") or [], _own_checkout(main / s["worktree"]))
+             for s in crewlib._hook().load_locks()["sessions"].values() if isinstance(s.get("worktree"), str)]
+    return [(tasks, path) for tasks, path in found if path and path.is_dir()]
 
 
 def _checkout(slug):
@@ -233,13 +233,20 @@ def _folder():
     return store.local_dir() / "checkpoints"
 
 
+def _is_inside(name):
+    """A plain relative path: joined to a checkout, it stays there."""
+    path = pathlib.PurePath(name)
+    return not path.drive and not path.root and ".." not in path.parts
+
+
 def _load(slug):
     """Saved checkpoints, newest first. Raises OSError, or `_Refused` when the file is damaged."""
     try:
         data = json.loads((_folder() / f"{slug}.json").read_bytes().decode("utf-8"))
         entries = data["checkpoints"]
         if all(isinstance(e["notes"], dict) and isinstance(e["at"], (int, float)) and isinstance(e["worktree"], str)
-               and (e.get("head") is None or _COMMIT_RE.fullmatch(e["head"])) for e in entries):
+               and (e.get("head") is None or _COMMIT_RE.fullmatch(e["head"]))
+               and all(map(_is_inside, e.get("files") or {})) for e in entries):
             return entries
     except FileNotFoundError:
         return []
@@ -313,10 +320,10 @@ def save(slug, notes_source=None):
 
 # --- freshness --------------------------------------------------------------
 
-def _is_own_checkout(root):
-    """`root` is a checkout of this project. Git runs programs named in a repository's configuration:
+def _own_checkout(root):
+    """The checkout of this project that `root` names, None if it is not one. Git runs programs named in a repository's configuration:
     never start it in a folder just because a file says so. `root` is compared as text: on Windows,
-    looking at a network path is enough to send credentials there."""
+    looking at a network path is enough to send credentials there. Use the result, not `root`: `link/..` is another folder as text."""
     roots = _roots()
     top = next((p for p in (roots[-1], *roots[-1].parents) if (p / ".git").exists()), roots[-1])
     known = set(roots)
@@ -324,7 +331,7 @@ def _is_own_checkout(root):
         with contextlib.suppress(OSError, ValueError):
             worktree = (link.parent / link.read_text(encoding="utf-8").strip()).resolve().parent
             known |= {worktree, worktree / roots[-1].relative_to(top)}
-    return os.path.normcase(os.path.abspath(root)) in {os.path.normcase(path) for path in known}
+    return {os.path.normcase(path): path for path in known}.get(os.path.normcase(os.path.abspath(root)))
 
 
 def _committed_since(root, head):
@@ -348,9 +355,9 @@ def freshness(entry):
     """{freshness, reason?, changed?}: is the code still what this checkpoint describes?"""
     if entry.get("files") is None:
         return {"freshness": "unknown", "reason": entry.get("git_error") or "no Git state saved"}
-    root = pathlib.Path(entry["worktree"])
-    if not _is_own_checkout(root):  # removed, or never was one
-        return {"freshness": "worktree missing", "reason": f"{root} is not a checkout of this project (any more)"}
+    root = _own_checkout(entry["worktree"])
+    if root is None:  # removed, or never was one
+        return {"freshness": "worktree missing", "reason": f"{entry['worktree']} is not a checkout of this project (any more)"}
     if not root.is_dir():
         return {"freshness": "worktree missing", "reason": f"{root} no longer exists"}
     state, blobs = _read_checkout(root)
