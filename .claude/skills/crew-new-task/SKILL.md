@@ -25,6 +25,11 @@ would create a phantom `crew/` there.
   **mandatory** for a task derived from a spec (a `Spec :` line) — `lint`
   warns when one is missing. A spec-hook draft (`**Status:** 📝 draft`) starts
   only once filled and that line removed.
+- Optional lines, only when they change something (details: `LIFECYCLE.md`
+  § Task management), each at the start of its line:
+  `Profile: <backend|frontend|algorithm|database|docs|tooling>` for a risky task
+  (its `## Evidence` is written later, once started), `Risk: R0..R4` to raise the
+  level, ``Context: `path`, `!path` ``, `Model:`, `Effort:`. Never by reflex.
 - Depends on other tasks → one line ``Blocked by: `a.md`, `b.md` `` (exact
   slugs). `count` / `next-task` skip the task while one of them is still open
   (in `TODO/`, `CURRENT_TASKS/` or `PAUSED/` and not struck); a prose "after X"

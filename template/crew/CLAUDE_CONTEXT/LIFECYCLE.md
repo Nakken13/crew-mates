@@ -18,6 +18,13 @@ Single source = `crew/` folders (a root `TODO.md`/`PROBLEMS.md` is only a pointe
 ### 0-1. `PROBLEMS/` (inbox: one file per bug/friction, `🔴`/`🟡`/`✅`) → `TODO/` (backlog: never started, actions as `- [ ]`, categorized in `crew/CLAUDE_BATCH.md` when added)
 Task file: title, short "why", `Zone :` line (paths in backticks), optional ``Blocked by: `a.md` `` line, concrete `- [ ]` actions. **Success criteria**: an optional `## Acceptance` section (verifiable bullets) and a `Verification: <command>` line — recommended for complex tasks, **mandatory** for a task derived from a spec (`Spec :` line; `crew_hook.py lint` warns when missing). A task written by the spec hook lands in `TODO/` with `**Status:** 📝 draft`: `next-task` never starts it until Zone, actions and Acceptance are filled and that line is removed. Planning checklist (`/crew-new-task`, `manager`): every spec requirement maps to ≥1 action or Acceptance bullet (uncovered ones reported), every task has ≥1 verifiable criterion, `Blocked by:` slugs exist without cycle. Spec coverage is a model checklist, not a deterministic check — the deterministic part is `lint`.
 
+Optional lines, for a task that needs them (without them, nothing changes):
+- `Risk: R0`…`R4`: raises the level the engine finds in the diff, never lowers it.
+- `Profile: backend, docs` (`frontend`, `backend`, `algorithm`, `database`, `docs`, `tooling`): what "done" must prove. `crew_tools.py contracts check <task>` lists the criteria of a started task.
+- `## Evidence`, with a profile, written once the task is started: one line per criterion, `- tests-pass: PASS — <proof>`. Statuses: `PASS`, `FAIL`, `BLOCKED`, `NOT RUN`, `NOT APPLICABLE`, `REQUIRES USER VALIDATION`. A mandatory criterion that is `FAIL`, or not proved at R4, stops the closure; only the user decides otherwise (`Evidence override: <reason>`).
+- ``Context: `path`, `!path` ``, on its own line without a bullet: file to put in, or keep out of, the suggested reading.
+- `Model: sonnet` · `Effort: high`: your choice for the work; cannot weaken a review.
+
 ### 2. Start → move to `CURRENT_TASKS/`
 Anti-collision is mandatory before any move (`/crew-start`, see § Batching). Keep the boxes up to date. `ICEBOX/`: never started directly, go back through `TODO/`.
 
@@ -25,7 +32,7 @@ Anti-collision is mandatory before any move (`/crew-start`, see § Batching). Ke
 A task already started whose continuation depends on a human action (visual rendering, real device, external answer): `git mv` to `PAUSED/`, back to `CURRENT_TASKS/` once validated. Does NOT count as active for anti-collision: it neither makes its batch active nor reserves its zone (check the paused batch's worktree for unmerged divergence before editing its files). Never resumed automatically by the AI.
 
 ### 3. Code done
-Delete the file from `CURRENT_TASKS/`, record it in `HISTORY.md`, produce the tests **if the test policy asks for it** (`/crew-close-task`). **Do not check** the tests at this stage.
+Delete the file from `CURRENT_TASKS/`, record it in `HISTORY.md` (implementation status and verification status apart), produce the tests **if the test policy asks for it** (`/crew-close-task`). **Do not check** the tests at this stage.
 
 ### 4. `TESTS/` — IA / DEV checklists
 **Policy**: `crew/CLAUDE_CONTEXT/TESTS_POLICY.md` decides whether a checklist is written. Absent (project not yet migrated) → historical behavior (`full`) until `/crew-update`.
@@ -80,11 +87,9 @@ Personas never implement; doubt between two → the one closest to the core of t
 | Phase | Model | Why |
 |---|---|---|
 | File/code search, exploration (`Explore`) | `haiku` | locating, no judgment |
-| `crew-close-task` review, standard | `sonnet` | subtle bugs missed by haiku |
+| `crew-close-task` review | `review_model` of `close --phase pre` | follows the risk; never `haiku` |
 | `manager` (incl. `classify`: zone completeness feeds anti-collision), `comms`, `seo`, `social` | `sonnet` | writing/structuring, judgment on zones |
-| Review deep, `architect`, `ceo`, `designer`, auth/secrets/security | session model | arbitration, high cost of error |
-
-Review passes: `crew-close-task` step 3 is the authority (quick = no subagent; standard = `sonnet`; deep = session model, then one cleanup run); this table does not override it.
+| `architect`, `ceo`, `designer`, auth/secrets/security | session model | arbitration, high cost of error |
 
 Never route a judgment phase (review standard/deep, architect, ceo, security) to `haiku`. A haiku routing is kept only after being checked by hand on 2+ real cases. Pilot 2026-12-09 (1 case each): `Explore` on haiku was correct (kept, still to confirm on a 2nd case); `classify` on haiku returned incomplete zones (source file only, no mirror) → rejected.
 
