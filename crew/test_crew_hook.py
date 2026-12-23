@@ -1230,6 +1230,149 @@ def test_gate_worktree_blocks_zone_claimed_from_main(tmp_path, monkeypatch):
     assert ei.value.code == 2
 
 
+def _bash_gate(command, cwd=None, session="ME"):
+    """True when the gate blocks this Bash command."""
+    try:
+        h.gate_pretooluse({"tool_name": "Bash", "session_id": session, "tool_input": {"command": command},
+                           **({"cwd": str(cwd)} if cwd else {})})
+    except SystemExit as e:
+        assert e.code == 2
+        return True
+    return False
+
+
+@pytest.fixture
+def zoned(tmp_path, monkeypatch):
+    """Main checkout and worktree; another session holds `zone1/`, `.claude/skills/` and `root.py`."""
+    main, wt = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, main, main)
+    (main / "crew" / "CLAUDE_BATCH.md").write_text(
+        "# Batching\n\n## Batch Zone1\n\nZone : `zone1/`, `.claude/skills/`, `root.py`\n\n- `t.md`\n", encoding="utf-8")
+    for folder in ("zone1", "zone2", ".claude/skills"):
+        (main / folder).mkdir(parents=True)
+    _seed_lock("OTHER")
+    return main, wt
+
+
+def test_gate_checks_the_rest_of_a_command_with_a_resume_marker(zoned):
+    main, _ = zoned
+    h.save_locks({"sessions": {"OTHER": {**h.load_locks()["sessions"]["OTHER"], "tasks": ["t.md"]}}})
+    assert _bash_gate(': "crew-resume:mine.md" && rm zone1/x.py', main)
+    assert h._slug_session_map(h.load_locks()).get("mine.md") == "ME"  # the claim itself is kept
+    assert not _bash_gate(': "crew-resume:mine.md"', main)
+
+
+@pytest.mark.parametrize("command, cwd, blocked", [
+    ("rm zone1/x.py", ".", True),
+    ("rm ./zone1/x.py", ".", True),
+    ("rm zone1/x.py", None, True),                       # no folder in the payload: the project root
+    ("rm x.py", "zone1", True),                          # relative to the folder of the command
+    ("rm zone1/x.py", "zone2", False),                   # zone2/zone1/x.py
+    ("rm ../zone1/x.py", "zone2", True),
+    ("rm ../root.py", ".", False),                       # outside the repository
+    ("rm .claude/skills/a.md", ".", True),               # the dot of the name is kept
+    ("cd zone1 && rm x.py", ".", True),
+    ("cd zone2; cd ../zone1; echo a > x.py", ".", True),
+    ("(cd zone1 && ls ..); rm x.py", ".", False),        # the subshell gives the folder back
+    ('cd "$SOMEWHERE" && rm zone1/x.py', ".", True),     # unknown folder: checked as before
+    ("rm a.tmp; python zone1/x.py", ".", False),         # the second command only reads
+    ("rm a.tmp\ncat zone1/x.py", ".", False),
+    ("rm a.tmp && rm zone1/x.py", ".", True),
+    ("rm a.tmp 2>&1 zone1/x.py", ".", True),
+    ("cp zone1/x.py zone2/x.py", ".", False),            # a source is only read
+    ("cp zone2/x.py zone1/", ".", True),
+    ("cp -t zone1 zone2/x.py", ".", True),
+    ("mv zone1/x.py zone2/x.py", ".", True),             # a moved file leaves the zone
+    ("cp zone1/x.py zone2/x.py 2>/dev/null", ".", False),
+    ("cp zone2/x.py zone1/ > log.txt 2>&1", ".", True),
+    ("cp --target-directory=zone1 zone2/x.py", ".", True),
+    ("cp $(git ls-files zone2) zone1/", ".", True),
+    ("rm $(cat list) zone1/x.py", ".", True),
+    ("cp zone2/x.py \"$TMP/x.py\"", "zone1", False),
+    ("rm a.txt # don't touch\nrm zone1/x.py", ".", True),
+    ("bash -c 'echo a > zone1/x.py'", ".", True),
+    ("echo a >zone1/x.py", ".", True),
+    ("make 2> zone1/log.txt", ".", True),
+    # Text is not a command
+    ("awk '$3 > 5' data.txt", "zone1", False),
+    ("git log --format='%an -> %s'", "zone1", False),
+    ('python -c "print(1 if a > b else 2)"', "zone1", False),
+    ("echo $((3 > 2)) && ls", "zone1", False),
+    ("ls # rm x.py > y.txt", "zone1", False),
+    ("cat > zone2/run.sh <<'EOF'\ncd zone1\nrm x.py\nEOF\nrm x.tmp", ".", False),
+    ("cat > zone2/a.md <<EOF\nit's\ncd zone2\nEOF\nrm zone1/x.py", ".", True),
+    ("cat > zone1/a.md <<-EOF\n\ttext\n\tEOF\nls", ".", True),
+    ("git commit -m \"$(cat <<'EOF'\nfix: \"a\" > b\n\ncd zone1; rm x.py (it's old)\nEOF\n)\" && ls", ".", False),
+    ("git commit -m \"$(cat <<'EOF'\nit's \"new\nEOF\n)\" && rm zone1/x.py", ".", True),
+    ('echo "$(rm zone1/x.py)"', ".", True),
+    ("while read f; do echo a; done <<< 'x' > zone1/out.txt", ".", True),
+    # A place only the shell knows
+    ('grep x y.py > "$TMP/out.txt"', "zone1", False),
+    ("grep x y.py > ~/out.txt", "zone1", False),
+    ('rm -f "$TMP/out.txt" `cat list`', "zone1", False),
+    ('cd "$(git rev-parse --show-toplevel)" && rm zone1/x.py', "zone2", True),
+    ("cd zone1 && make && cd - && rm x.py", ".", False),
+    ('cd "$(mktemp -d)" && rm -rf zone1', ".", False),
+    ("cd ~/other && rm -rf zone1/a", ".", False),
+    # `rm` is only a word there
+    ("docker rm web", "zone1", False),
+    ("git remote rm upstream", "zone1", False),
+    ("grep -n rm zone1/x.py", ".", False),
+    # The command is not the first word
+    ("sudo -u me rm zone1/x.py", ".", True),
+    ("A=1 timeout 5 rm zone1/x.py", ".", True),
+    ("ls | xargs -I {} mv {} zone1/", ".", True),
+    ("git rm -q zone1/x.py", ".", True),
+    ("git -C zone1 rm x.py", ".", True),
+    ('git -C "$TMP/clone" rm -r zone1', ".", False),
+    ("if true; then rm zone1/x.py; fi", ".", True),
+    ("find . -name '*.py' -exec cp {} /tmp/x \\;", "zone1", False),
+    ("find zone2 -name '*.py' -exec cp {} zone1/ \\; -print", ".", True),
+    ("find zone2 -exec mv -t zone1 {} +", ".", True),
+    ("rm $'it\\'s' zone1/x.py; echo 'a'", ".", True),
+    ("bash <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
+    ("A=1 sudo bash -s <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
+])
+def test_gate_reads_relative_paths_from_the_folder_of_the_command(zoned, command, cwd, blocked):
+    main, _ = zoned
+    assert _bash_gate(command, cwd and main / cwd) is blocked
+
+
+def test_gate_reads_a_long_command_quickly(zoned):
+    main, _ = zoned
+    start = time.monotonic()
+    page = "<a href='x'>it</a> rm b > c\n" * 8000
+    assert _bash_gate(f"cat > a.html <<'EOF'\n{page}EOF\nrm zone1/x.py", main)
+    assert not _bash_gate("eval " * 3000 + "ls; " + "find -exec " * 3000, main)
+    assert not _bash_gate("echo " + "1" * 200_000 + "; echo '" + "((\"" * 50_000 + "'", main)
+    assert time.monotonic() - start < 5
+
+
+def test_gate_leaves_another_folder_with_the_same_names_alone(zoned, tmp_path):
+    other = tmp_path / "elsewhere"
+    (other / "zone1").mkdir(parents=True)
+    assert not _bash_gate("rm zone1/x.py", other)
+    assert not _bash_gate(f"cd '{other.as_posix()}' && rm zone1/x.py", zoned[0])
+
+
+def test_gate_follows_a_command_into_the_worktree_of_the_zone(zoned):
+    main, wt = zoned
+    locks = h.load_locks()
+    locks["sessions"]["OTHER"]["worktree"] = f"../{wt.name}"
+    h.save_locks(locks)
+    assert _bash_gate("rm zone1/x.py", wt)
+    assert _bash_gate(f"cd '{wt.as_posix()}' && rm zone1/x.py", main)
+    assert not _bash_gate("rm zone1/x.py", wt, session="OTHER")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash paths")
+def test_gate_reads_git_bash_drive_paths(zoned):
+    main, _ = zoned
+    posix = f"/{main.drive[0].lower()}{main.as_posix()[2:]}"
+    assert _bash_gate(f"rm '{posix}/zone1/x.py'", main)
+    assert _bash_gate(f"cd '{posix}/zone1' && rm x.py", main)
+
+
 def test_worktree_paths_use_main_root_name(tmp_path, monkeypatch):
     main, wt = _two_checkouts(tmp_path)
     _as_checkout(monkeypatch, wt, main)
@@ -3198,6 +3341,25 @@ def test_strike_batch_lines_edge_cases():
     assert "- ~~`a.b.md`~~" in out and "- ~~`a.md`~~" in out
     assert h.strike_batch_lines(out, ["a", "b", "a.b"]) == out
     assert h.strike_batch_lines("1. `a.md`\r\n", ["a"]) == "1. ~~`a.md`~~\r\n"
+
+
+@pytest.mark.parametrize("ignored", [True, False])
+def test_finalize_closure_reads_a_history_that_git_does_not_follow(repo, ignored):
+    root, dirs, ctx = repo
+    (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
+    _git(root, "rm", "-q", "--cached", "crew/CLAUDE_CONTEXT/HISTORIQUE.md")
+    if ignored:
+        with open(root / ".gitignore", "a", encoding="utf-8") as f:
+            f.write("\ncrew/CLAUDE_CONTEXT/HISTORIQUE.md\n")
+        _git(root, "add", ".gitignore")
+    _git(root, "commit", "-qm", "history is local")
+    with open(ctx / "HISTORIQUE.md", "a", encoding="utf-8") as f:
+        f.write("## my-task — 2026-12-23\nWhat: see `other-task`.\n")
+    head = _git(root, "rev-parse", "HEAD").stdout
+    h.auto_commit_closure({"my-task.md"}, datetime.datetime.now())
+    assert _git(root, "rev-parse", "HEAD").stdout == head, "a history kept out of Git means no closure commit"
+    assert h.finalize_closure({"my-task.md", "other-task.md"}) == ["my-task"]
+    assert "1. ~~`my-task.md`~~" in _batch(root) and "2. `other-task.md`" in _batch(root)
 
 
 def test_closed_slugs_ignores_slug_only_in_diff_header(repo):

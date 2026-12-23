@@ -92,8 +92,9 @@ def test_claims_opt_in_flag_off_by_default(duo):
     assert h.claims_enabled() is False
     duo.cfg("A").write_text("remote_claims : false\n", encoding="utf-8")
     assert h.claims_enabled() is False
-    duo.cfg("A").write_text("remote_claims : true\n", encoding="utf-8")
-    assert h.claims_enabled() is True
+    for text in ("remote_claims : true\n", "remote_claims : true  # team\n"):
+        duo.cfg("A").write_text(text, encoding="utf-8")
+        assert h.claims_enabled() is True
 
 
 def test_claim_visible_to_other_dev_who_is_refused(duo):
@@ -404,11 +405,34 @@ def test_claims_ref_config_is_confined_to_crew_namespace(duo):
     assert h._claims_ref() == "refs/crew/team-a"
 
 
-def test_claims_remote_name_rejects_option_like_value(duo):
-    duo.cfg("A").write_text("remote_claims : true\nclaims_remote : --upload-pack=evil\n", encoding="utf-8")
-    assert h._claims_remote() == "origin"
-    duo.cfg("A").write_text("remote_claims : true\nclaims_remote : upstream\n", encoding="utf-8")
+def test_claims_remote_is_only_the_name_of_a_remote_of_the_clone(duo):
+    """The setting comes with the project: it must not choose an address, nor a folder of the project."""
+    config = duo.cfg("A")
+    subprocess.run(["git", "init", "-q", "--bare", "planted"], cwd=h.ROOT, check=True, stdin=subprocess.DEVNULL)
+    for bad in ("--upload-pack=evil", "https://example.org/x.git", "git@example.org:x.git", "planted", "./planted",
+                duo.remote.as_posix(), "upstream"):
+        config.write_text(f"remote_claims : true\nclaims_remote : {bad}\n", encoding="utf-8")
+        assert h._claims_remote() is None, bad
+        out = _claim()
+        assert out["offline"] is True and bad in out["warning"], bad
+        assert h.claims_remote_view()[0], bad
+    assert duo.remote_tasks() == {}  # nothing went to `origin` instead
+    refs = subprocess.run(["git", "--git-dir", str(h.ROOT / "planted"), "for-each-ref"], capture_output=True, text=True)
+    assert refs.stdout == ""
+    subprocess.run(["git", "remote", "add", "upstream", str(duo.remote)], cwd=h.ROOT, check=True, stdin=subprocess.DEVNULL)
     assert h._claims_remote() == "upstream"
+    assert "offline" not in _claim() and "t1.md" in duo.remote_tasks()
+
+
+def test_claims_remote_is_origin_by_default(duo):
+    for text in ("remote_claims : true\n", "remote_claims : true\nclaims_remote :\n", "claims_remote : origin  # team\n"):
+        duo.cfg("A").write_text(text, encoding="utf-8")
+        assert h._claims_remote() == "origin"
+
+
+def test_collab_on_names_the_remote_that_is_missing(duo):
+    duo.cfg("A").write_text("claims_remote : upstream\n", encoding="utf-8")
+    assert "`upstream`" in h.collab_cli(["on", "--name", "Ann"])["warning"]
 
 
 def test_claims_timestamps_are_utc_aware_so_ttl_is_timezone_safe(duo):

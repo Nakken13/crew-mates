@@ -25,7 +25,7 @@ import statistics
 import time
 
 import crewlib
-from crewlib import commands, doctor, store
+from crewlib import commands, config, doctor, store
 
 SHELLS = ("Bash", "PowerShell")
 AGENTS = ("Agent", "Task")
@@ -75,9 +75,7 @@ def tables():
 
 
 def _enabled():
-    """An unknown value means off: a privacy setting must not be ignored because of a typo."""
-    value = crewlib._hook()._claims_config().get("telemetry", "").split("#")[0]
-    return value.strip().lower() in ("", "on", "true", "1", "yes", "oui")
+    return config.get("telemetry") == "on"
 
 
 # --- values -----------------------------------------------------------------

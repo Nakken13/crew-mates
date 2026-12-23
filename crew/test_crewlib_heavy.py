@@ -525,3 +525,22 @@ def test_the_command_line_is_not_stored(project):
     heavy.run(PASS + [secret])
     files = [p for p in (project / "crew" / ".local").iterdir() if p.is_file()]
     assert files and not any(secret.encode() in p.read_bytes() for p in files)
+
+
+@pytest.mark.parametrize("given", [None, "1"])
+def test_the_command_gets_the_environment_of_the_user(project, given):
+    """The engine protects its own calls with this variable; `build.bat` of the current folder must still start."""
+    name = "NoDefaultCurrentDirectoryInExePath"
+    env = {k: v for k, v in os.environ.items() if k.upper() != name.upper()}
+    code = f"import os, pathlib; pathlib.Path('seen').write_text(str(os.environ.get('{name}')))"
+    _cli("run", "--", PY, "-c", code, env={**env, **({name: given} if given else {})}).communicate(timeout=60)
+    assert (project / "seen").read_text() == str(given)
+
+
+@pytest.mark.skipif(not WINDOWS, reason="only Windows starts a program of the current folder by its name")
+def test_a_script_of_the_current_folder_is_still_found(project):
+    _put(project, "build.bat", "@echo built> seen\r\n")
+    env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    process = _cli("run", "--", "build.bat", env=env)
+    assert process.communicate(timeout=60) and process.returncode == 0
+    assert (project / "seen").read_text().strip() == "built"

@@ -48,8 +48,8 @@ sets aside only the tasks whose owner is known; a `TODO` with no owner stays you
 ## Remote claims (several devs on the same repo)
 
 Opt-in: `remote_claims : true` in `crew/CLAUDE_CONTEXT/CREW_CONFIG.md` (default
-`false`; each dev enables it to be protected, `claims_remote` changes the remote,
-`origin` by default; `claims_ref : refs/heads/crew-claims` = fall back to a branch if
+`false`; each dev enables it to be protected, `claims_remote` names another
+git remote of the clone, never an address, `origin` by default; `claims_ref : refs/heads/crew-claims` = fall back to a branch if
 the server refuses custom refs). The `crew/` folders remain the truth for task state;
 the git ref `refs/crew/claims` (pushed on its own, never on `main`) adds "who is doing
 what" + the published `TODO` tasks: a `claims.json` slug → `{status, owner,

@@ -395,15 +395,17 @@ def test_telemetry_off_reads_and_writes_nothing(project, monkeypatch):
     assert not store.local_dir().exists()
 
 
+@pytest.mark.parametrize("folder", ["root", "main"])
 @pytest.mark.parametrize("value, expected", [(None, True), ("on", True), ("off", False), ("OFF", False), ("false", False),
                                              ("off  # privacy", False), ("disabled", False), ("on # yes", True)])
-def test_the_setting_is_read_from_the_project_config(monkeypatch, value, expected):
-    class Hook:
-        @staticmethod
-        def _claims_config():
-            return {} if value is None else {"telemetry": value}
-
-    monkeypatch.setattr(telemetry.crewlib, "_hook", lambda: Hook)
+def test_the_setting_is_read_from_the_project_config(tmp_path, monkeypatch, folder, value, expected):
+    """From the main checkout too: a worktree does not have a file that is not committed."""
+    for name in ("root", "main"):
+        (tmp_path / name / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    monkeypatch.setattr(telemetry.crewlib, "project_root", lambda: tmp_path / "root")
+    monkeypatch.setattr(telemetry.crewlib, "main_root", lambda: tmp_path / "main")
+    if value is not None:
+        (tmp_path / folder / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md").write_text(f"telemetry : {value}\n", encoding="utf-8")
     assert telemetry._enabled() is expected
 
 

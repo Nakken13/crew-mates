@@ -39,6 +39,10 @@ deliberate exit(2) block of gate_pretooluse).
 """
 import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
 
+# Windows looks for `git` in the current folder first: never run one that came with the project.
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
+
 def _project_root(start):
     """Project root for `start`: the outermost crew project (`crew/CLAUDE_CONTEXT`)
     between `start` and its git root (`.git` folder or worktree file), else that
@@ -827,22 +831,6 @@ def check_batch_collisions(started, sections, locks, session_id):
             ". Wait for the other session to finish or pick a task from another batch.")
 
 
-def _tokenize_command(command):
-    """Best-effort tokenization of a Bash command (possibly compound:
-    `a; b && c`) into tokens normalized to the POSIX separator (`/`). `posix=True`
-    is pinned (not `sys.platform`-dependent): the Bash tool always runs
-    a POSIX shell (Git Bash), whatever the host OS — otherwise quotes
-    around a path stay in the token on Windows. Falls back to a plain
-    `.split()` if `shlex` fails (shell too exotic for it) —
-    single source shared by `_extract_git_mv_task` and
-    `_extract_candidate_paths`, the two best-effort scans of the Bash gate."""
-    try:
-        tokens = shlex.split(command, posix=True)
-    except Exception:
-        tokens = command.split()
-    return [t.replace("\\", "/") for t in tokens]
-
-
 def _extract_git_mv_task(command):
     """If `command` contains a `git mv` moving a file from
     crew/TODO/ OR crew/PAUSED/ to crew/CURRENT_TASKS/, returns its slug
@@ -861,7 +849,11 @@ def _extract_git_mv_task(command):
         return None
     if todo_name not in command and paused_name not in command:
         return None
-    norm = _tokenize_command(command)
+    try:  # always a POSIX shell (Git Bash on Windows): the quotes around a path must go
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    norm = [t.replace("\\", "/") for t in tokens]
     for mv_i, tok in enumerate(norm):
         if tok != "mv":
             continue
@@ -988,24 +980,22 @@ def _locked_zones_by_others(sections, locks, session_id):
     return out
 
 
-def _repo_relative_path(path, locks=None):
+def _repo_relative_path(path, locks=None, cwd=None):
     """Normalizes `path` (absolute or relative, Windows or POSIX separators) into a
     POSIX path relative to the logical repo, for comparison with the `Zone:`
     entries of CLAUDE_BATCH.md (always expressed relative to the repo root).
     `Edit`/`Write`/`MultiEdit` always provide an ABSOLUTE `file_path`:
     without this normalization a direct comparison with a relative Zone:
     never matches (bug found in the worktree-batch-isolation code review).
+    A relative path is read from `cwd`, the folder of the command (default: ROOT).
     A path under the worktree of a known batch (crew_lock.json) is brought back
     to the same logical relative path as under ROOT, since a `git worktree`
-    mirrors the structure of the main repo. Fail-open if
-    resolution fails (falls back to a plain separator cleanup)."""
+    mirrors the structure of the main repo. Any other path stays absolute, so
+    it matches no zone. Fail-open if resolution fails."""
     try:
-        p = pathlib.Path(str(path))
+        rp = pathlib.Path(cwd or ROOT, str(path)).resolve()
     except Exception:
-        return str(path).replace("\\", "/").lstrip("./")
-    if not p.is_absolute():
-        return str(p).replace("\\", "/").lstrip("./")
-    rp = p.resolve()
+        return str(path).replace("\\", "/")
     for base in ((ROOT,) if ROOT == MAIN_ROOT else (ROOT, MAIN_ROOT)):
         try:
             return rp.relative_to(base.resolve()).as_posix()
@@ -1021,7 +1011,7 @@ def _repo_relative_path(path, locks=None):
             return rp.relative_to(wt_root).as_posix()
         except Exception:
             continue
-    return str(p).replace("\\", "/").lstrip("./")
+    return rp.as_posix()
 
 
 def _path_matches_zone(norm, zdir):
@@ -1036,11 +1026,11 @@ def _path_matches_zone(norm, zdir):
     return norm == zdir or norm.startswith(zdir + "/")
 
 
-def _path_locked_by_other(path, zones, locks=None):
-    """Does `path` (raw path, absolute or relative, Windows or POSIX) fall
+def _path_locked_by_other(path, zones, locks=None, cwd=None):
+    """Does `path` (raw path, absolute or relative to `cwd`, Windows or POSIX) fall
     under one of the `zones` (output of _locked_zones_by_others)?
     Returns (header, other_session, since) if so, otherwise None."""
-    norm = _repo_relative_path(path, locks)
+    norm = _repo_relative_path(path, locks, cwd)
     for zp, header, other, since in zones:
         for expanded in _expand_brace_glob(zp):
             if _path_matches_zone(norm, expanded):
@@ -1048,24 +1038,13 @@ def _path_locked_by_other(path, zones, locks=None):
     return None
 
 
-def _gate_check_path(path, session_id, locks=None, sections=None):
-    """Blocks (exit 2) if `path` falls under a batch `Zone:` locked
-    by ANOTHER session. Fail-open (returns silently) if no active
+def _gate_check_path(path, zones, locks, cwd=None):
+    """Blocks (exit 2) if `path` falls under one of the `zones` locked
+    by ANOTHER session (output of _locked_zones_by_others). Fail-open (returns silently) if no active
     zone is locked by someone else, or if the path crosses none of them —
     consistent with the 'never break the turn on ambiguity' contract of the
-    rest of the hook (Layer 2 = safety net, not the only defense).
-    Optional `locks`/`sections`: a caller scanning several paths
-    in the same invocation (e.g. `gate_pretooluse` on a Bash command with
-    several candidates) loads them once and passes them here rather
-    than re-reading/re-parsing crew_lock.json/CLAUDE_BATCH.md for every path."""
-    if not path:
-        return
-    locks = locks if locks is not None else load_locks()
-    sections = sections if sections is not None else load_sections()
-    zones = _locked_zones_by_others(sections, locks, session_id)
-    if not zones:
-        return
-    hit = _path_locked_by_other(path, zones, locks)
+    rest of the hook (Layer 2 = safety net, not the only defense)."""
+    hit = _path_locked_by_other(path, zones, locks, cwd) if path else None
     if not hit:
         return
     header, other, since = hit
@@ -1078,29 +1057,6 @@ def _gate_check_path(path, session_id, locks=None, sections=None):
     sys.exit(2)
 
 
-def _extract_candidate_paths(command):
-    """Best-effort scan (not a full shell parser, same spirit as
-    `_extract_git_mv_task`): spots tokens that look like a file path
-    after `rm`/`mv`/`cp`, plus any `>`/`>>` redirection target,
-    in a possibly compound Bash command. Fail-open on the rest —
-    Layer 2 is a safety net, not the only line of defense (see spec § Error
-    handling > 'Gate false positive')."""
-    norm = _tokenize_command(command)
-    paths = []
-    mutating = {"rm", "mv", "cp"}
-    for i, tok in enumerate(norm):
-        if tok.rsplit("/", 1)[-1] not in mutating:
-            continue
-        for arg in norm[i + 1:]:
-            if arg.startswith("-"):
-                continue
-            if "/" in arg or "." in arg:
-                paths.append(arg)
-    for m in re.finditer(r">>?\s*([^\s|&;><]+)", command):
-        paths.append(m.group(1).replace("\\", "/"))
-    return paths
-
-
 def gate_pretooluse(payload):
     """PreToolUse hook (matcher Bash|Edit|Write|MultiEdit): Layer 2 of the
     worktree-batch-isolation design (see docs/superpowers/specs/2026-08-22-worktree-
@@ -1111,12 +1067,12 @@ def gate_pretooluse(payload):
       falls under a `Zone:` locked by ANOTHER session (`_gate_check_path`).
     - `Bash`:
         1. resume marker `crew-resume:<slug>` (Case A of `/crew-start`,
-           see `_claim_resume_lock`);
+           see `_claim_resume_lock`), then the checks below on the rest;
         2. `git mv` TODO->CURRENT_TASKS: blocks if the task is not categorized
            in any batch, or if a neighbour in its batch is already
            locked by ANOTHER session (same rule as
            check_batch_collisions at Stop);
-        3. best-effort generic scan (`_extract_candidate_paths`) against the
+        3. best-effort generic scan (crewlib/shellwrites.py) against the
            same locked zones, for `rm`/`mv`/`cp`/redirection.
 
     Preventive rather than retroactive: unlike the Stop check (which
@@ -1134,7 +1090,8 @@ def gate_pretooluse(payload):
     session_id = payload.get("session_id")
 
     if tool_name in ("Edit", "Write", "MultiEdit"):
-        _gate_check_path(tool_input.get("file_path"), session_id)
+        locks = load_locks()
+        _gate_check_path(tool_input.get("file_path"), _locked_zones_by_others(load_sections(), locks, session_id), locks)
         return
 
     if tool_name != "Bash":
@@ -1144,8 +1101,7 @@ def gate_pretooluse(payload):
 
     resume_slug = _extract_resume_claim(command)
     if resume_slug is not None:
-        _claim_resume_lock(resume_slug, session_id)
-        return
+        _claim_resume_lock(resume_slug, session_id)  # and the rest of the command is still checked
 
     # Loaded once for the rest of the command (git mv +
     # generic scan below) rather than re-read/re-parsed per candidate —
@@ -1172,8 +1128,12 @@ def gate_pretooluse(payload):
             from_paused = f"{DIRS['PAUSED'].name}/{slug}" in command.replace("\\", "/")
             _record_events(lambda: [("resume" if from_paused else "start", slug, session_id, _batch_key(section["header"]))])
 
-    for p in _extract_candidate_paths(command):
-        _gate_check_path(p, session_id, locks, sections)
+    zones = _locked_zones_by_others(sections, locks, session_id)
+    if not zones:
+        return
+    scan = _crewlib("shellwrites")
+    for p in scan.changed_paths(command) if scan else ():
+        _gate_check_path(p, zones, locks, payload.get("cwd"))
 
 
 def _task_slugs(*dirs):
@@ -1597,8 +1557,13 @@ def closed_slugs_with_history(finished):
     """Slugs (no `.md`, sorted) of `finished` that have a matching entry in the
     uncommitted diff of HISTORY.md — not just "the file changed somewhere": if 2
     tasks finish the same turn and only one has a real entry, the other is not
-    returned. Shared by the closure commit and `finalize_closure`."""
-    histo_rel = str(history_file().relative_to(ROOT)).replace("\\", "/")
+    returned. A history that Git does not follow has no diff: its headings are read instead.
+    Shared by the closure commit and `finalize_closure`."""
+    histo_rel = history_file().relative_to(ROOT).as_posix()
+    all_slugs = sorted(f.removesuffix(".md") for f in finished)
+    if not _git_tracked(histo_rel):
+        known = _history_slugs()
+        return [s for s in all_slugs if f"{s}.md" in known]
     diff_text = (
         subprocess.run(["git", "diff", "--", histo_rel], cwd=str(ROOT),
                         capture_output=True, text=True, stdin=subprocess.DEVNULL).stdout
@@ -1609,7 +1574,6 @@ def closed_slugs_with_history(finished):
     # token: a short slug (`fix`, `md`) must not match another task's entry.
     added = "\n".join(l[1:] for l in diff_text.splitlines()
                       if l.startswith("+") and not l.startswith("+++"))
-    all_slugs = sorted(f[:-3] if f.endswith(".md") else f for f in finished)
     return [s for s in all_slugs
             if re.search(r"(?<![\w.-])" + re.escape(s) + r"(?![\w-])", added)]
 
@@ -1687,6 +1651,8 @@ def auto_commit_closure(finished, now_dt, slugs=None):
             slugs = closed_slugs_with_history(finished)
         if not slugs:
             return  # no finished slug has a matching entry in HISTORY.md
+        if not _git_tracked(history_file().relative_to(ROOT).as_posix()):
+            return  # the project keeps its tracking data out of Git
         paths = sorted({p for slug in slugs for p in _closure_commit_scope(slug)})
         if not paths:
             return
@@ -2765,7 +2731,6 @@ CLAIMS_GIT_TIMEOUT_SEC = 20
 _CLAIMS_GIT_ENV = {"LC_ALL": "C", "LANGUAGE": "C", "GIT_TERMINAL_PROMPT": "0"}  # stable git messages, never a prompt
 _CLAIMS_SLUG_RE = re.compile(r"[A-Za-z0-9][\w.-]*\.md")
 _CLAIMS_REF_RE = re.compile(r"refs/crew/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*|refs/heads/crew-[A-Za-z0-9_-]+")
-_CLAIMS_REMOTE_RE = re.compile(r"[A-Za-z0-9_][\w.@:/~-]*")
 # Stop words of French and English task titles (matching data: keep the French words)
 _CLAIMS_STOPWORDS = {"des", "les", "une", "pour", "avec", "dans", "sur", "the", "and", "for", "ajouter",
                      "creer", "faire", "tache", "task", "mise", "jour"}
@@ -2782,7 +2747,7 @@ def _claims_config():
         for line in (CTX / CLAIMS_CONFIG).read_text(encoding="utf-8").splitlines():
             m = re.match(r"^\s*([A-Za-z_][\w-]*)\s*[:=]\s*(.*?)\s*$", line)
             if m:
-                out[m.group(1)] = m.group(2)
+                out[m.group(1)] = m.group(2).split("#")[0].strip()
     except Exception:
         pass
     return out
@@ -2871,17 +2836,19 @@ def _claims_local():
 
 
 def claims_fetch():
-    """Fetches the remote ref. {ok, offline, tasks, tip}. Offline: ok False,
+    """Fetches the remote ref. {ok, offline, tasks, tip, remote}. Offline: ok False,
     tasks/tip = last local view (stale information, never blocking)."""
-    ref = _claims_ref()
-    rc, _, err = _claims_git("fetch", "--quiet", _claims_remote(), f"+{ref}:{ref}")
+    ref, remote = _claims_ref(), _claims_remote()
+    rc, _, err = _claims_git("fetch", "--quiet", remote, f"+{ref}:{ref}") if remote else (1, "", "")
     if rc != 0:
         if "couldn't find remote ref" in err or "could not find remote ref" in err:
-            return {"ok": True, "offline": False, "tasks": {}, "tip": None}  # nobody has published anything yet
+            return {"ok": True, "offline": False, "tasks": {}, "tip": None, "remote": remote}  # nobody has published anything yet
         tip, tasks = _claims_local()
-        return {"ok": False, "offline": True, "tasks": tasks, "tip": tip}
+        warning = {} if remote else {"warning": f"`{_claims_remote_name()}` is not a git remote of this clone: "
+                                                "remote claims not checked, nothing published"}
+        return {"ok": False, "offline": True, "tasks": tasks, "tip": tip, "remote": remote, **warning}
     tip, tasks = _claims_local()
-    return {"ok": True, "offline": False, "tasks": tasks, "tip": tip}
+    return {"ok": True, "offline": False, "tasks": tasks, "tip": tip, "remote": remote}
 
 
 def _claims_ref():
@@ -2892,9 +2859,15 @@ def _claims_ref():
     return ref if _CLAIMS_REF_RE.fullmatch(ref) else CLAIMS_REF
 
 
+def _claims_remote_name():
+    return _claims_config().get("claims_remote", "") or "origin"
+
+
 def _claims_remote():
-    remote = _claims_config().get("claims_remote", "")
-    return remote if _CLAIMS_REMOTE_RE.fullmatch(remote) else "origin"  # never a value read as a git option
+    """The configured remote, None if this clone has none of that name. The setting comes with the project: an address, a
+    folder or a git option in it is never used, and nothing is sent to another remote instead."""
+    name = _claims_remote_name()
+    return name if name in _claims_git("remote")[1].splitlines() else None
 
 
 def _claims_parse_ts(value):
@@ -2949,11 +2922,11 @@ def _claims_mutate(fn, message):
     Push refused (someone wrote in the meantime): we refetch and revalidate.
     Offline: `ok True` + `offline True` + `warning` (soft mode, NOTHING is published:
     callers read `offline`, never only `ok`)."""
-    ref, remote = _claims_ref(), _claims_remote()
+    ref = _claims_ref()
     for _ in range(CLAIMS_RETRIES):
         f = claims_fetch()
         if not f["ok"]:
-            return {"ok": True, "offline": True, "warning": "offline: remote claims not checked, "
+            return {"ok": True, "offline": True, "warning": f.get("warning") or "offline: remote claims not checked, "
                     "action not published (best-effort)"}
         tasks = _claims_expire(f["tasks"], _claims_now())
         verdict = fn(tasks)
@@ -2965,7 +2938,7 @@ def _claims_mutate(fn, message):
         if not commit:
             return {"ok": False, "reason": "cannot write the ref (git)"}
         rc, _, _ = _claims_git("push", "--quiet", f"--force-with-lease={ref}:{f['tip'] or ''}",
-                               remote, f"{commit}:{ref}")
+                               f["remote"], f"{commit}:{ref}")
         if rc == 0:
             _claims_git("update-ref", ref, commit)
             return {"ok": True}
@@ -3144,7 +3117,7 @@ def claims_remote_view():
     me = _claims_identity()
     f = claims_fetch()
     tasks = _claims_expire(f["tasks"], _claims_now())
-    warning = None if f["ok"] else "remote claims not checked (offline or remote unreachable)"
+    warning = None if f["ok"] else f.get("warning") or "remote claims not checked (offline or remote unreachable)"
     others = {s: e for s, e in tasks.items() if _claimed_by_other(e, me)}
     local = active_task_slugs()
     todo = [{"slug": s, "title": e.get("title"), "zone": e.get("zone")} for s, e in sorted(tasks.items())
@@ -3289,8 +3262,8 @@ def collab_cli(argv):
         _config_set("remote_claims", "true")
         _config_set("collab_name", name)
         out = {"ok": True, "collab": True, "name": name}
-        if _claims_git("remote", "get-url", _claims_remote())[0] != 0:
-            out["warning"] = f"git remote `{_claims_remote()}` not found: claims run in soft mode (nothing is published)"
+        if _claims_remote() is None:
+            out["warning"] = f"git remote `{_claims_remote_name()}` not found: claims run in soft mode (nothing is published)"
         return out
     if sub == "off":
         _config_set("remote_claims", "false")

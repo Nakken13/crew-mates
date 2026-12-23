@@ -12,7 +12,7 @@ each one must enable it to be protected. Details: `crew/CLAUDE_CONTEXT/AGENTS.md
 
 remote_claims : false
 
-Git remote used for the ref (default: `origin`):
+Git remote used for the ref (default: `origin`): a name listed by `git remote`, not an address:
 
 claims_remote : origin
 

@@ -160,3 +160,18 @@ def test_the_hook_does_not_need_crewlib(engine):
     shutil.rmtree(engine / "crewlib")
     code, out, _ = _run(engine, "count", script="crew_hook.py", project=engine.parent, cwd=engine.parent)
     assert code == 0 and isinstance(out, dict)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows looks for a program in the current folder")
+@pytest.mark.parametrize("code", [
+    "import crew_hook; print(crew_hook._git_out('--version'))",
+    "from crewlib import gitstate; print(gitstate._out('.', '--version'))",
+    "import crew_update; print(crew_update._git('.', '--version').stdout)",
+])
+def test_a_git_exe_of_the_project_is_never_run(tmp_path, code):
+    shutil.copyfile(pathlib.Path(os.environ["SystemRoot"]) / "System32" / "where.exe", tmp_path / "git.exe")
+    # Claude Code sets this variable for what it starts, a terminal does not.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "NODEFAULTCURRENTDIRECTORYINEXEPATH"}
+    out = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env={**env, "PYTHONPATH": str(CREW)},
+                         capture_output=True, text=True, encoding="utf-8", timeout=60)
+    assert "git version" in out.stdout, out.stdout + out.stderr

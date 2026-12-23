@@ -32,6 +32,7 @@ import sys
 import time
 import uuid
 
+import crewlib
 from crewlib import gitstate, store
 
 WAIT_SEC = 600.0
@@ -241,7 +242,7 @@ class _Command:
 
     def __init__(self, argv, token, marks, low_priority):
         self._job, self._token = None, token
-        env = {**os.environ, MARK: marks}
+        env = {**crewlib.user_environ(), MARK: marks}
         if WINDOWS:
             flags = _CREATE_SUSPENDED | (subprocess.BELOW_NORMAL_PRIORITY_CLASS if low_priority else 0)
             self.process = subprocess.Popen(argv, env=env, creationflags=flags)
@@ -530,7 +531,9 @@ def _record(before, argv, program, name, status, begin):
 
 def _program(name):
     """Full path of a command, None when not found."""
-    found = shutil.which(name)
+    # As for the user, the current folder counts on Windows: Python 3.12 obeys the variable of crewlib/__init__.py
+    path = os.pathsep.join((".", os.environ.get("PATH", ""))) if WINDOWS and crewlib.GUARD_ADDED else None
+    found = shutil.which(name, path=path)
     return found and os.path.abspath(found)
 
 

@@ -5,6 +5,20 @@ Standard library only. A module with a top-level `def cli(argv) -> dict` is a co
 of `crew_tools.py`; one without it is shared code. No list to edit: the mirrors
 (`scripts/crewlib/`) and the files shipped by `/crew-update` are derived by glob.
 """
+import os
+
+# Windows looks for `git` in the current folder first: never run one that came with the project.
+_GUARD = "NODEFAULTCURRENTDIRECTORYINEXEPATH"  # Windows ignores the case
+GUARD_ADDED = _GUARD not in os.environ
+os.environ.setdefault(_GUARD, "1")
+
+
+def user_environ():
+    """Environment for a command of the user: a script of the current folder may be started by its name there."""
+    env = dict(os.environ)
+    if GUARD_ADDED:
+        env.pop(_GUARD, None)
+    return env
 
 
 def _hook():

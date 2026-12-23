@@ -112,10 +112,12 @@ def test_a_file_that_is_not_utf8_is_still_read(project):
     assert config.get("review_floor") == "deep"
 
 
-def test_an_unreadable_file_means_the_defaults_and_one_warning(project):
+def test_an_unreadable_file_means_the_defaults_without_telemetry_and_one_warning(project):
+    """It may say `telemetry : off`: nobody can tell."""
     (project / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md").mkdir()
     settings, warnings = config.resolve()
-    assert settings["telemetry"] == {"value": "on", "origin": "default"}
+    assert settings.pop("telemetry") == {"value": "off", "origin": "project"}
+    assert {s["origin"] for s in settings.values()} == {"default"}
     assert len(warnings) == 1 and "CREW_CONFIG.md" in warnings[0]
 
 
@@ -124,8 +126,16 @@ def test_a_worktree_without_the_file_uses_the_main_checkout_one(project):
     _config(crewlib.main_root(), "telemetry : off\n")
     assert config.get("telemetry") == "off"
     assert _origins()["telemetry"] == "project"
-    _config(project, "review_floor : deep\n")  # its own file, once there, is the only one read
-    assert config.get("telemetry") == "on"
+    _config(project, "review_floor : deep\ntelemetry : on\n")  # its own file, once there, is the only one read
+    _config(crewlib.main_root(), "review_floor : standard\ntelemetry : off\n")
+    assert config.get("review_floor") == "deep"
+    assert config.get("telemetry") == "off"  # except for this one: off anywhere means off
+
+
+@pytest.mark.parametrize("text", ["telemetry : on\ntelemetry : off\n", "telemetry : off\ntelemetry : on\n"])
+def test_one_line_is_enough_to_turn_telemetry_off(project, text):
+    _config(project, text)
+    assert config.get("telemetry") == "off"
 
 
 def test_a_task_line_wins_over_the_project_file(project):

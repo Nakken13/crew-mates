@@ -25,6 +25,9 @@ import shutil
 import subprocess
 import sys
 
+# Windows looks for `git` in the current folder first: never run one that came with the project.
+os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
+
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
