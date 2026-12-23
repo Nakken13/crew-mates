@@ -831,6 +831,16 @@ def check_batch_collisions(started, sections, locks, session_id):
             ". Wait for the other session to finish or pick a task from another batch.")
 
 
+def _tokenize_command(command):
+    """Words of a Bash command, with `/` as separator. Always read as a POSIX shell (Git Bash on Windows): the quotes
+    around a path must go. A command that `shlex` cannot read is only split on spaces."""
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        tokens = command.split()
+    return [t.replace("\\", "/") for t in tokens]
+
+
 def _extract_git_mv_task(command):
     """If `command` contains a `git mv` moving a file from
     crew/TODO/ OR crew/PAUSED/ to crew/CURRENT_TASKS/, returns its slug
@@ -849,11 +859,7 @@ def _extract_git_mv_task(command):
         return None
     if todo_name not in command and paused_name not in command:
         return None
-    try:  # always a POSIX shell (Git Bash on Windows): the quotes around a path must go
-        tokens = shlex.split(command, posix=True)
-    except ValueError:
-        tokens = command.split()
-    norm = [t.replace("\\", "/") for t in tokens]
+    norm = _tokenize_command(command)
     for mv_i, tok in enumerate(norm):
         if tok != "mv":
             continue
@@ -1057,6 +1063,17 @@ def _gate_check_path(path, zones, locks, cwd=None):
     sys.exit(2)
 
 
+def _rough_changed_paths(command):
+    """Replaces crewlib/shellwrites.py when it is missing, with the scan of 1.9.0: every word after `rm`, `mv` or `cp`
+    that looks like a path, and the targets of `>`. It knows neither `cd` nor quoted text, so it may block too much:
+    a path is given from the project root, without its leading `../`."""
+    words = _tokenize_command(command)
+    first = next((i for i, w in enumerate(words) if w.rsplit("/", 1)[-1] in ("rm", "mv", "cp")), len(words))
+    paths = [w for w in words[first + 1:] if not w.startswith("-") and ("/" in w or "." in w)]
+    paths += [t.replace("\\", "/") for t in re.findall(r">>?\s*([^\s|&;><]+)", command)]
+    return dict.fromkeys(re.sub(r"^(?:\.\.?/+)+", "", p) for p in paths)  # each one once: checking a path reads the disk
+
+
 def gate_pretooluse(payload):
     """PreToolUse hook (matcher Bash|Edit|Write|MultiEdit): Layer 2 of the
     worktree-batch-isolation design (see docs/superpowers/specs/2026-08-22-worktree-
@@ -1072,7 +1089,8 @@ def gate_pretooluse(payload):
            in any batch, or if a neighbour in its batch is already
            locked by ANOTHER session (same rule as
            check_batch_collisions at Stop);
-        3. best-effort generic scan (crewlib/shellwrites.py) against the
+        3. best-effort generic scan (crewlib/shellwrites.py, or
+           `_rough_changed_paths` without it) against the
            same locked zones, for `rm`/`mv`/`cp`/redirection.
 
     Preventive rather than retroactive: unlike the Stop check (which
@@ -1132,8 +1150,12 @@ def gate_pretooluse(payload):
     if not zones:
         return
     scan = _crewlib("shellwrites")
-    for p in scan.changed_paths(command) if scan else ():
-        _gate_check_path(p, zones, locks, payload.get("cwd"))
+    if scan:
+        paths, cwd = scan.changed_paths(command), payload.get("cwd")
+    else:
+        paths, cwd = _rough_changed_paths(command), None  # None: the project root
+    for p in paths:
+        _gate_check_path(p, zones, locks, cwd)
 
 
 def _task_slugs(*dirs):

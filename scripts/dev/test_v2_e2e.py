@@ -516,7 +516,6 @@ def test_without_crewlib(world, reference):
     assert not (world.root / "crew" / ".local").exists()
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="defect 1 of docs/v2/e2e-results.md: without crewlib, the guard no longer reads shell commands")
 def test_without_crewlib_the_guard_still_reads_shell_commands(world):
     _drop_crewlib(world)
     world.hook("start", TASK)

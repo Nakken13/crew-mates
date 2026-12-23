@@ -1365,6 +1365,30 @@ def test_gate_follows_a_command_into_the_worktree_of_the_zone(zoned):
     assert not _bash_gate("rm zone1/x.py", wt, session="OTHER")
 
 
+@pytest.mark.parametrize("command, blocked", [
+    ("rm zone1/x.py", True),
+    ("rm -rf 'zone1/a b.py'", True),
+    ("mv zone1/x.py zone2/x.py", True),
+    ("ls && /bin/cp zone2/x.py zone1/", True),
+    ("echo a >zone1/x.py", True),
+    ("echo a >> zone1/x.py", True),
+    ("rm .claude/skills/a.md", True),
+    ("rm ./.claude/skills/a.md", True),
+    ("cd zone2 && rm ../zone1/x.py", True),              # the folder is not known: `../` is dropped
+    ("cd zone2/a && mv ../../zone1/x.py .", True),
+    ("cd zone2 && echo a > ../zone1/x.py", True),
+    ("rm .//zone1/x.py", True),
+    ("cd zone2 && rm ../zone3/x.py", False),
+    ("echo it's > zone1/x.py", True),                    # not readable as shell words
+    ("rm zone2/x.py", False),
+    ("cat zone1/x.py", False),
+    ("make > zone2/log.txt 2>&1", False),
+])
+def test_gate_reads_shell_commands_without_crewlib(zoned, monkeypatch, command, blocked):
+    monkeypatch.setattr(h, "_crewlib", lambda name: None)
+    assert _bash_gate(command, zoned[0] / "zone2") is blocked  # the folder of the command is not used
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Git Bash paths")
 def test_gate_reads_git_bash_drive_paths(zoned):
     main, _ = zoned
