@@ -1136,3 +1136,80 @@ export function coalesce<A extends unknown[]>(fn: (...args: A) => Promise<void>)
     return q.promise;
   };
 }
+
+// ---------------------------------------------------------------------------
+// Commands answered by a script of the plugin
+// ---------------------------------------------------------------------------
+
+export interface PluginReportRequest {
+  /** Command name, which starts every failure notice. */
+  label: string;
+  /** Script file name in the plugin's `scripts/`, and its arguments. */
+  script: string;
+  args: string[];
+  project: string;
+  timeoutMs: number;
+  /** Variables for the script, beside CLAUDE_PROJECT_DIR. */
+  env?: Record<string, string>;
+  /** Text shown when there is no answer after `timeoutMs`, all interpreters included; receives the command that was running. */
+  onTimeout?: (argv: string[]) => string;
+}
+
+/** What a script printed, when it is a JSON object. */
+function parseReportOutput(stdout: unknown): { report?: unknown; error?: unknown } | null {
+  try {
+    const parsed = JSON.parse(String(stdout));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The `report` text of a script shipped with the plugin (never one found in the open repo), run with the first
+ * Python that works; a one-line failure notice otherwise, never a throw.
+ */
+export async function runPluginReport(
+  $: ModApi,
+  { label, script, args, project, timeoutMs, env, onTimeout }: PluginReportRequest,
+): Promise<string> {
+  const unavailable = (reason: string) => `${label} unavailable (${reason.replace(/\s+/g, ' ').trim().slice(0, 200)})`;
+  const pluginRoot = ($ as any).plugin.root; // a string; spelled plainly (the validator refuses optional access on `$`)
+  if (typeof pluginRoot !== 'string' || !pluginRoot) return unavailable('no plugin runtime');
+  if (!project) return unavailable('no project root');
+  let last = 'no python';
+  let scriptError: string | undefined; // says more than a missing interpreter tried after it
+  const startedAt = Date.now();
+  for (const py of ['python3', 'python', 'py']) {
+    const argv = [py, `${pluginRoot.replace(/[\\/]+$/, '')}/scripts/${script}`, ...args];
+    const left = () => timeoutMs - (Date.now() - startedAt);
+    try {
+      const r = await ($ as any).process.run(argv, {
+        cwd: pluginRoot,
+        env: { ...env, CLAUDE_PROJECT_DIR: project },
+        timeoutMs: Math.min(timeoutMs, left()),
+      });
+      const output = parseReportOutput(r?.stdout);
+      if (r?.exitCode !== 0) {
+        if (typeof output?.error === 'string' && output.error) {
+          scriptError ??= output.error;
+          // An incomplete or too old Python: another one may do. Any other error would come back the same.
+          if (!/^\w+: (ModuleNotFound|Import|Syntax|Attribute)Error: /.test(output.error)) return unavailable(output.error);
+        } else {
+          // The reason is on the last line of a traceback or of an interpreter's own message.
+          last = `${py} exit ${r?.exitCode} ${String(r?.stderr ?? '').trim().split('\n').pop()}`;
+        }
+      } else {
+        // The script has answered: another interpreter would get the same, so bad output is final.
+        if (!output) return unavailable('bad json');
+        return typeof output.report === 'string' && output.report ? output.report : unavailable('no report');
+      }
+    } catch (err) {
+      last = `${py}: ${(err as Error)?.message ?? err}`;
+    }
+    // The engine rejects without a dedicated error when it kills the script: only the time spent tells (timers may
+    // fire slightly early).
+    if (left() <= 100) return onTimeout?.(argv) ?? unavailable(`no answer after ${timeoutMs / 1000} s`);
+  }
+  return unavailable(scriptError ?? last);
+}

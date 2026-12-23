@@ -67,6 +67,7 @@ import {
 
 import { registerCrewCountBand } from './mods/crew-count-band.ts';
 import { CREW_COUNT_COMMAND, CREW_STATUS_COMMAND, registerCrewCountCommand } from './mods/crew-count-command.ts';
+import { CREW_EFFICIENCY_COMMAND, EFFICIENCY_ARGS, registerCrewEfficiencyCommand } from './mods/crew-efficiency.ts';
 import { CREW_VERSION_COMMAND, registerCrewVersionCommand } from './mods/crew-version.ts';
 
 interface ModBusBuckets {
@@ -237,6 +238,7 @@ export function register(on: ModRegistrar): void {
   registerCrewCountBand(registrar);
   registerCrewVersionCommand(on);
   registerCrewCountCommand(on, () => envCache.CLAUDE_PROJECT_DIR);
+  registerCrewEfficiencyCommand(on, () => envCache.CLAUDE_PROJECT_DIR);
 
   on('session.start', async ($, e, next) => {
     await refreshEnvCache($, (e as { cwd?: string }).cwd);
@@ -295,6 +297,13 @@ export function register(on: ModRegistrar): void {
       .register({
         name: CREW_STATUS_COMMAND,
         description: 'Crew state: active batches, tasks in progress, unticked tests (0-token)',
+      })
+      .catch(() => undefined);
+    await $.command
+      .register({
+        name: CREW_EFFICIENCY_COMMAND,
+        description: 'What the tasks used, next to their quality, and what to improve (0-token)',
+        argumentHint: EFFICIENCY_ARGS,
       })
       .catch(() => undefined);
 
