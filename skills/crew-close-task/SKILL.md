@@ -71,6 +71,54 @@ already known — no need to re-check on every following `Read`/`Write`/`Edit`/`
    review found the real issues, `simplify` only trimmed wording. Modularity is
    required at every size (no catch-all file, no logic duplicated in 2+ places
    without extraction).
+
+   **Brief of the first pass**, in this order: requirement, acceptance criteria,
+   checkout path and git range, constraints, test results (command + outcome).
+   Keep the template's description factual. Your own justifications (why this
+   approach, known trade-offs) come last, under `## Implementer's notes — read
+   only after your own first assessment`.
+
+   **Record what is reviewed** just before dispatching, in the checkout that
+   holds the work (`git add` first: `git stash create` leaves untracked files
+   out). `<files>` = this task's files:
+
+   ```bash
+   git add -- <files>
+   REVIEWED=$(git stash create); echo "REVIEWED=${REVIEWED:-$(git rev-parse HEAD)} REVIEWED_HEAD=$(git rev-parse HEAD)"
+   ```
+
+   Keep both printed ids (shell variables do not survive to the next call) and
+   edit nothing until the review is back. First range: `git diff <base>
+   <REVIEWED> -- <files>` (no `base` → `<REVIEWED_HEAD>`).
+
+   **After the corrections** (standard and deep; in deep, before `simplify`,
+   whose edits do not trigger this pass):
+
+   - No finding → no second pass. Minor findings only → fix or decline them and
+     check them yourself, no new run. Critical or Important finding rejected →
+     no re-review for it, give the reason in the report.
+   - At least one Critical or Important finding corrected → **one** re-review,
+     limited to those findings and to the correction range. Same command for
+     committed and uncommitted work, `<files>` now including any file the
+     corrections touched or created:
+
+     ```bash
+     git add -- <files>
+     if git merge-base --is-ancestor <REVIEWED_HEAD> HEAD; then git diff <REVIEWED> -- <files>; else echo FULL-REVIEW; fi
+     ```
+
+     Continue the same reviewer with `SendMessage` (its agent id) if it is still
+     available: it already knows the task. Otherwise a new reviewer, same
+     `subagent_type` and `model`; its brief: requirement and acceptance
+     criteria, checkout path, findings and what was done about each, correction
+     range, test results.
+   - **Full second review** instead, only if: the command prints `FULL-REVIEW`
+     (rebase or amend between the passes) or `main` was merged in, the
+     corrections exceed half the lines of the first range (`--shortstat` on both
+     ranges), or they touch a sensitive path (deep row) that the first range did
+     not. Rerun the pre-phase for `base` and record new ids first.
+   - Findings of the second pass: fix them and check them yourself. A **third
+     pass** needs the user's agreement: say what remains open and ask.
 4. **Commit the implementation**, once the step 3 passes are done and their
    feedback applied: `git status` to identify the files actually modified by
    **this task** (the one being closed — not another task lingering in parallel
