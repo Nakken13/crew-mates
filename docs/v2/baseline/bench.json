@@ -1,0 +1,81 @@
+{
+  "format": 1,
+  "machine": "Windows-AMD64-8cpu-py3.11",
+  "scorers": {
+    "collector": {
+      "status": "ok",
+      "fixtures": {
+        "algorithm-change/warm": {
+          "score": 1.0
+        },
+        "algorithm-change/cold": {
+          "score": 1.0
+        },
+        "backend-feature/warm": {
+          "score": 1.0
+        },
+        "backend-feature/cold": {
+          "score": 1.0
+        },
+        "cross-stack-feature/warm": {
+          "score": 1.0
+        },
+        "cross-stack-feature/cold": {
+          "score": 1.0
+        },
+        "database-migration/warm": {
+          "score": 1.0
+        },
+        "database-migration/cold": {
+          "score": 1.0
+        },
+        "design-heavy-screen/warm": {
+          "score": 1.0
+        },
+        "design-heavy-screen/cold": {
+          "score": 1.0
+        },
+        "docs-update/warm": {
+          "score": 1.0
+        },
+        "docs-update/cold": {
+          "score": 1.0
+        },
+        "frontend-component/warm": {
+          "score": 1.0
+        },
+        "frontend-component/cold": {
+          "score": 1.0
+        },
+        "investigation/warm": {
+          "score": 1.0
+        },
+        "investigation/cold": {
+          "score": 1.0
+        },
+        "multi-file-refactor/warm": {
+          "score": 1.0
+        },
+        "multi-file-refactor/cold": {
+          "score": 1.0
+        },
+        "multi-session-work/warm": {
+          "score": 1.0
+        },
+        "multi-session-work/cold": {
+          "score": 1.0
+        },
+        "simple-fix/warm": {
+          "score": 1.0
+        },
+        "simple-fix/cold": {
+          "score": 1.0
+        },
+        "import": {
+          "score": 1.0,
+          "time_s": 0.783
+        }
+      }
+    }
+  }
+}

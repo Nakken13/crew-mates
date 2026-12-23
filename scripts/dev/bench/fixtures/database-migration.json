@@ -1,0 +1,26 @@
+{
+  "about": "A migration tried on a copy; one command fails.",
+  "steps": [
+    {"prefix": 47000, "new": 1000, "output": 600, "tools": [["Bash", {"command": "ls migrations"}, 420, false], ["Read", {"file_path": "schema.sql"}, 8800, false]]},
+    {"prefix": 48000, "new": 3300, "output": 1200, "tools": [["Write", {"file_path": "migrations/012.sql", "content": "x"}, 85, false]]},
+    {"prefix": 51300, "new": 1300, "output": 190, "tools": [["Bash", {"command": "sqlite3 copy.db < migrations/012.sql"}, 210, true]]},
+    {"prefix": 52600, "new": 300, "output": 380, "tools": [["Edit", {"file_path": "migrations/012.sql", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 52980, "new": 420, "output": 170, "tools": [["Bash", {"command": "sqlite3 copy.db < migrations/012.sql"}, 0, false]]},
+    {"prefix": 53400, "new": 200, "output": 150, "tools": [["Bash", {"command": "pytest tests/db -q"}, 640, false]]},
+    {"turn_ms": 275000}
+  ],
+  "expected": {
+    "requests": 6,
+    "sessions": 1,
+    "input": 12,
+    "output": 2690,
+    "turns": 1,
+    "active_ms": 275000,
+    "compactions": 0,
+    "agents": {"main": 6},
+    "tools": {"Bash": {"calls": 4, "errors": 1, "output_chars": 1270}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Read": {"calls": 1, "errors": 0, "output_chars": 8800}, "Write": {"calls": 1, "errors": 0, "output_chars": 85}},
+    "families": {"ls": 1, "pytest": 1, "sqlite3": 2},
+    "warm": {"cache_read": 305280, "cache_write": 6520, "cache_write_1h": 6520, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 311800, "cache_write_1h": 311800, "cache_write_5m": 0}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "about": "Many reads and searches by the main session and two explorers, no edit.",
+  "steps": [
+    {"prefix": 42000, "new": 800, "output": 300, "tools": [["Grep", {"pattern": "timeout"}, 5400, false]]},
+    {"prefix": 42800, "new": 1900, "output": 260, "tools": [["Read", {"file_path": "src/net.py", "limit": 300}, 12000, false]]},
+    {"prefix": 44700, "new": 3600, "output": 520, "tools": [["Agent", {"subagent_type": "Explore", "prompt": "p"}, 1800, false], ["Agent", {"subagent_type": "Explore", "prompt": "q"}, 2100, false]]},
+    {"prefix": 8000, "new": 2500, "output": 240, "tools": [["Bash", {"command": "rg -n retry src"}, 3300, false]], "agent": "a1", "agent_type": "Explore"},
+    {"prefix": 10500, "new": 1200, "output": 460, "agent": "a1", "agent_type": "Explore"},
+    {"prefix": 8000, "new": 2700, "output": 210, "tools": [["Bash", {"command": "git log --oneline -20"}, 1400, false]], "agent": "a2", "agent_type": "Explore"},
+    {"prefix": 10700, "new": 900, "output": 510, "agent": "a2", "agent_type": "Explore"},
+    {"prefix": 48300, "new": 1500, "output": 1300},
+    {"turn_ms": 198000}
+  ],
+  "expected": {
+    "requests": 8,
+    "sessions": 1,
+    "input": 16,
+    "output": 3800,
+    "turns": 1,
+    "active_ms": 198000,
+    "compactions": 0,
+    "agents": {"Explore": 4, "main": 4},
+    "tools": {"Agent": {"calls": 2, "errors": 0, "output_chars": 3900}, "Bash": {"calls": 2, "errors": 0, "output_chars": 4700}, "Grep": {"calls": 1, "errors": 0, "output_chars": 5400}, "Read": {"calls": 1, "errors": 0, "output_chars": 12000}},
+    "families": {"git log": 1, "rg": 1},
+    "warm": {"cache_read": 215000, "cache_write": 15100, "cache_write_1h": 7800, "cache_write_5m": 7300},
+    "cold": {"cache_read": 0, "cache_write": 230100, "cache_write_1h": 185600, "cache_write_5m": 44500}
+  }
+}

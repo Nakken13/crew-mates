@@ -1,0 +1,27 @@
+{
+  "about": "A rename in several files, checked by types and tests.",
+  "steps": [
+    {"prefix": 48000, "new": 600, "output": 200, "tools": [["Grep", {"pattern": "oldName"}, 3900, false]]},
+    {"prefix": 48600, "new": 1500, "output": 800, "tools": [["Edit", {"file_path": "src/a.ts", "old_string": "a", "new_string": "b"}, 120, false], ["Edit", {"file_path": "src/b.ts", "old_string": "a", "new_string": "b"}, 120, false], ["Edit", {"file_path": "src/c.ts", "old_string": "a", "new_string": "b"}, 120, true]]},
+    {"prefix": 50100, "new": 900, "output": 260, "tools": [["Read", {"file_path": "src/c.ts"}, 6100, false]]},
+    {"prefix": 51000, "new": 2000, "output": 310, "tools": [["Edit", {"file_path": "src/c.ts", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 53000, "new": 400, "output": 130, "tools": [["Bash", {"command": "npx tsc --noEmit"}, 900, true]]},
+    {"prefix": 53400, "new": 350, "output": 280, "tools": [["Edit", {"file_path": "src/d.ts", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 53750, "new": 350, "output": 120, "tools": [["Bash", {"command": "npx tsc --noEmit && npm test"}, 5200, false]]},
+    {"turn_ms": 240000}
+  ],
+  "expected": {
+    "requests": 7,
+    "sessions": 1,
+    "input": 14,
+    "output": 2100,
+    "turns": 1,
+    "active_ms": 240000,
+    "compactions": 0,
+    "agents": {"main": 7},
+    "tools": {"Bash": {"calls": 2, "errors": 1, "output_chars": 6100}, "Edit": {"calls": 5, "errors": 1, "output_chars": 600}, "Grep": {"calls": 1, "errors": 0, "output_chars": 3900}, "Read": {"calls": 1, "errors": 0, "output_chars": 6100}},
+    "families": {"tsc": 2},
+    "warm": {"cache_read": 357850, "cache_write": 6100, "cache_write_1h": 6100, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 363950, "cache_write_1h": 363950, "cache_write_5m": 0}
+  }
+}

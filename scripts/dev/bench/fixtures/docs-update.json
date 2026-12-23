@@ -1,0 +1,23 @@
+{
+  "about": "One page corrected, no code.",
+  "steps": [
+    {"prefix": 41000, "new": 900, "output": 210, "tools": [["Read", {"file_path": "docs/guide.md"}, 5200, false]]},
+    {"prefix": 41900, "new": 1500, "output": 340, "tools": [["Edit", {"file_path": "docs/guide.md", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 43400, "new": 220, "output": 95, "tools": [["Bash", {"command": "git diff --stat"}, 180, false]]},
+    {"turn_ms": 48000}
+  ],
+  "expected": {
+    "requests": 3,
+    "sessions": 1,
+    "input": 6,
+    "output": 645,
+    "turns": 1,
+    "active_ms": 48000,
+    "compactions": 0,
+    "agents": {"main": 3},
+    "tools": {"Bash": {"calls": 1, "errors": 0, "output_chars": 180}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Read": {"calls": 1, "errors": 0, "output_chars": 5200}},
+    "families": {"git diff": 1},
+    "warm": {"cache_read": 126300, "cache_write": 2620, "cache_write_1h": 2620, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 128920, "cache_write_1h": 128920, "cache_write_5m": 0}
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "about": "Measure, change, measure again.",
+  "steps": [
+    {"prefix": 43000, "new": 1100, "output": 1500, "tools": [["Read", {"file_path": "src/rank.py"}, 4400, false]]},
+    {"prefix": 44100, "new": 1700, "output": 230, "tools": [["Bash", {"command": "python bench_rank.py"}, 800, false]]},
+    {"prefix": 45800, "new": 500, "output": 3100, "tools": [["Edit", {"file_path": "src/rank.py", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 46300, "new": 3200, "output": 170, "tools": [["Bash", {"command": "python bench_rank.py"}, 800, false]]},
+    {"prefix": 49500, "new": 450, "output": 160, "tools": [["Bash", {"command": "timeout 120 pytest -q"}, 700, false]]},
+    {"turn_ms": 420000}
+  ],
+  "expected": {
+    "requests": 5,
+    "sessions": 1,
+    "input": 10,
+    "output": 5160,
+    "turns": 1,
+    "active_ms": 420000,
+    "compactions": 0,
+    "agents": {"main": 5},
+    "tools": {"Bash": {"calls": 3, "errors": 0, "output_chars": 2300}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Read": {"calls": 1, "errors": 0, "output_chars": 4400}},
+    "families": {"pytest": 1, "python": 2},
+    "warm": {"cache_read": 228700, "cache_write": 6950, "cache_write_1h": 6950, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 235650, "cache_write_1h": 235650, "cache_write_5m": 0}
+  }
+}

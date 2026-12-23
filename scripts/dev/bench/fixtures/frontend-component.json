@@ -1,0 +1,26 @@
+{
+  "about": "A new component, lint, build, a screenshot without text.",
+  "steps": [
+    {"prefix": 52000, "new": 1300, "output": 260, "tools": [["Glob", {"pattern": "src/ui/*.tsx"}, 640, false], ["Read", {"file_path": "src/ui/Button.tsx"}, 2700, false]]},
+    {"prefix": 53300, "new": 1200, "output": 1900, "tools": [["Write", {"file_path": "src/ui/Card.tsx", "content": "x"}, 90, false]]},
+    {"prefix": 54500, "new": 2100, "output": 140, "tools": [["Bash", {"command": "npm run lint"}, 1500, true]]},
+    {"prefix": 56600, "new": 600, "output": 230, "tools": [["Edit", {"file_path": "src/ui/Card.tsx", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 57200, "new": 500, "output": 110, "tools": [["Bash", {"command": "npm run build"}, 4100, false]]},
+    {"prefix": 57700, "new": 1100, "output": 90, "tools": [["mcp__browser__screenshot", {}, null, false]]},
+    {"turn_ms": 182000}
+  ],
+  "expected": {
+    "requests": 6,
+    "sessions": 1,
+    "input": 12,
+    "output": 2730,
+    "turns": 1,
+    "active_ms": 182000,
+    "compactions": 0,
+    "agents": {"main": 6},
+    "tools": {"Bash": {"calls": 2, "errors": 1, "output_chars": 5600}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Glob": {"calls": 1, "errors": 0, "output_chars": 640}, "Read": {"calls": 1, "errors": 0, "output_chars": 2700}, "Write": {"calls": 1, "errors": 0, "output_chars": 90}, "mcp__browser__screenshot": {"calls": 1, "errors": 0, "output_chars": 0}},
+    "families": {"npm build": 1, "npm lint": 1},
+    "warm": {"cache_read": 331300, "cache_write": 6800, "cache_write_1h": 6800, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 338100, "cache_write_1h": 338100, "cache_write_5m": 0}
+  }
+}

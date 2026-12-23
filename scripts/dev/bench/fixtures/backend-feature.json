@@ -1,0 +1,29 @@
+{
+  "about": "An endpoint with its tests, then a review by a subagent.",
+  "steps": [
+    {"prefix": 50000, "new": 2000, "output": 700, "tools": [["Read", {"file_path": "api/routes.py"}, 7400, false], ["Read", {"file_path": "api/models.py"}, 5100, false]]},
+    {"prefix": 52000, "new": 4100, "output": 2200, "tools": [["Write", {"file_path": "tests/test_api.py", "content": "x"}, 80, false]]},
+    {"prefix": 56100, "new": 2400, "output": 1700, "tools": [["Edit", {"file_path": "api/routes.py", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 58500, "new": 400, "output": 150, "tools": [["Bash", {"command": "cd api && pytest -q | tail -20"}, 1300, false]]},
+    {"turn_ms": 310000},
+    {"prefix": 58900, "new": 500, "output": 420, "tools": [["Agent", {"subagent_type": "reviewer", "prompt": "p"}, 2600, false]]},
+    {"prefix": 9000, "new": 6000, "output": 350, "tools": [["Bash", {"command": "git diff main"}, 14000, false]], "agent": "a1", "agent_type": "crew-mates:reviewer"},
+    {"prefix": 15000, "new": 4800, "output": 900, "tools": [["Read", {"file_path": "api/routes.py"}, 7900, false]], "agent": "a1", "agent_type": "crew-mates:reviewer"},
+    {"prefix": 59400, "new": 900, "output": 260},
+    {"turn_ms": 150000}
+  ],
+  "expected": {
+    "requests": 8,
+    "sessions": 1,
+    "input": 16,
+    "output": 6680,
+    "turns": 2,
+    "active_ms": 460000,
+    "compactions": 0,
+    "agents": {"crew-mates:reviewer": 2, "main": 6},
+    "tools": {"Agent": {"calls": 1, "errors": 0, "output_chars": 2600}, "Bash": {"calls": 2, "errors": 0, "output_chars": 15300}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Read": {"calls": 3, "errors": 0, "output_chars": 20400}, "Write": {"calls": 1, "errors": 0, "output_chars": 80}},
+    "families": {"git diff": 1, "pytest": 1},
+    "warm": {"cache_read": 358900, "cache_write": 21100, "cache_write_1h": 10300, "cache_write_5m": 10800},
+    "cold": {"cache_read": 0, "cache_write": 380000, "cache_write_1h": 345200, "cache_write_5m": 34800}
+  }
+}

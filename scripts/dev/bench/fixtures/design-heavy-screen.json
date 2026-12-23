@@ -1,0 +1,27 @@
+{
+  "about": "A designer subagent decides, then many small visual edits.",
+  "steps": [
+    {"prefix": 60000, "new": 1500, "output": 500, "tools": [["Agent", {"subagent_type": "designer", "prompt": "p"}, 5200, false]]},
+    {"prefix": 11000, "new": 7000, "output": 1400, "tools": [["WebSearch", {"query": "q"}, 6100, false]], "agent": "a7", "agent_type": "crew-mates:designer"},
+    {"prefix": 18000, "new": 3100, "output": 2300, "agent": "a7", "agent_type": "crew-mates:designer"},
+    {"prefix": 61500, "new": 2000, "output": 4200, "tools": [["Write", {"file_path": "web/Home.tsx", "content": "x"}, 90, false]]},
+    {"prefix": 63500, "new": 4400, "output": 900, "tools": [["Edit", {"file_path": "web/Home.tsx", "old_string": "a", "new_string": "b"}, 120, false], ["Edit", {"file_path": "web/theme.css", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 67900, "new": 1000, "output": 700, "tools": [["Edit", {"file_path": "web/Home.tsx", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 68900, "new": 800, "output": 130, "tools": [["mcp__browser__screenshot", {}, null, false]]},
+    {"turn_ms": 505000}
+  ],
+  "expected": {
+    "requests": 7,
+    "sessions": 1,
+    "input": 14,
+    "output": 10130,
+    "turns": 1,
+    "active_ms": 505000,
+    "compactions": 0,
+    "agents": {"crew-mates:designer": 2, "main": 5},
+    "tools": {"Agent": {"calls": 1, "errors": 0, "output_chars": 5200}, "Edit": {"calls": 3, "errors": 0, "output_chars": 360}, "WebSearch": {"calls": 1, "errors": 0, "output_chars": 6100}, "Write": {"calls": 1, "errors": 0, "output_chars": 90}, "mcp__browser__screenshot": {"calls": 1, "errors": 0, "output_chars": 0}},
+    "families": {},
+    "warm": {"cache_read": 350800, "cache_write": 19800, "cache_write_1h": 9700, "cache_write_5m": 10100},
+    "cold": {"cache_read": 0, "cache_write": 370600, "cache_write_1h": 331500, "cache_write_5m": 39100}
+  }
+}

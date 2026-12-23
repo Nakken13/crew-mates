@@ -1,0 +1,28 @@
+{
+  "about": "Server, client and types, with a compaction in the middle.",
+  "steps": [
+    {"prefix": 90000, "new": 3000, "output": 900, "tools": [["Read", {"file_path": "server/app.py"}, 9900, false], ["Read", {"file_path": "web/api.ts"}, 3600, false]]},
+    {"prefix": 93000, "new": 5200, "output": 2600, "tools": [["Edit", {"file_path": "server/app.py", "old_string": "a", "new_string": "b"}, 120, false], ["Edit", {"file_path": "web/api.ts", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 98200, "new": 2700, "output": 200, "tools": [["Bash", {"command": "cargo test --quiet"}, 11800, true]]},
+    {"turn_ms": 330000},
+    {"compaction": true},
+    {"prefix": 38000, "new": 6500, "output": 700, "tools": [["Read", {"file_path": "server/app.py"}, 9900, false]]},
+    {"prefix": 44500, "new": 4000, "output": 1800, "tools": [["Edit", {"file_path": "server/app.py", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"prefix": 48500, "new": 1900, "output": 160, "tools": [["Bash", {"command": "cargo test --quiet"}, 900, false]]},
+    {"turn_ms": 260000}
+  ],
+  "expected": {
+    "requests": 6,
+    "sessions": 1,
+    "input": 12,
+    "output": 6360,
+    "turns": 2,
+    "active_ms": 590000,
+    "compactions": 1,
+    "agents": {"main": 6},
+    "tools": {"Bash": {"calls": 2, "errors": 1, "output_chars": 12700}, "Edit": {"calls": 3, "errors": 0, "output_chars": 360}, "Read": {"calls": 3, "errors": 0, "output_chars": 23400}},
+    "families": {"cargo test": 2},
+    "warm": {"cache_read": 412200, "cache_write": 23300, "cache_write_1h": 23300, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 435500, "cache_write_1h": 435500, "cache_write_5m": 0}
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "about": "Three sessions on one task; the last one re-reads the same file.",
+  "steps": [
+    {"prefix": 45000, "new": 1800, "output": 900, "tools": [["Read", {"file_path": "src/core.py"}, 8200, false]]},
+    {"prefix": 46800, "new": 2600, "output": 1500, "tools": [["Edit", {"file_path": "src/core.py", "old_string": "a", "new_string": "b"}, 120, false]]},
+    {"turn_ms": 120000},
+    {"prefix": 45000, "new": 1900, "output": 300, "tools": [["Read", {"file_path": "src/core.py"}, 8300, false]], "session": "b"},
+    {"prefix": 46900, "new": 2700, "output": 1100, "tools": [["Edit", {"file_path": "src/core.py", "old_string": "a", "new_string": "b"}, 120, false]], "session": "b"},
+    {"turn_ms": 140000, "session": "b"},
+    {"prefix": 45000, "new": 1700, "output": 250, "tools": [["Read", {"file_path": "src/core.py"}, 8300, false]], "session": "c"},
+    {"prefix": 46700, "new": 2500, "output": 140, "tools": [["Bash", {"command": "git status --short; pytest -q"}, 1100, false]], "session": "c"},
+    {"turn_ms": 60000, "session": "c"}
+  ],
+  "expected": {
+    "requests": 6,
+    "sessions": 3,
+    "input": 12,
+    "output": 4190,
+    "turns": 3,
+    "active_ms": 320000,
+    "compactions": 0,
+    "agents": {"main": 6},
+    "tools": {"Bash": {"calls": 1, "errors": 0, "output_chars": 1100}, "Edit": {"calls": 2, "errors": 0, "output_chars": 240}, "Read": {"calls": 3, "errors": 0, "output_chars": 24800}},
+    "families": {"pytest": 1},
+    "warm": {"cache_read": 275400, "cache_write": 13200, "cache_write_1h": 13200, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 288600, "cache_write_1h": 288600, "cache_write_5m": 0}
+  }
+}

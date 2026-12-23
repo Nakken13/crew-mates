@@ -1,0 +1,24 @@
+{
+  "about": "A failing test, a one-line fix, the test again. Streamed answers repeat their usage line.",
+  "steps": [
+    {"prefix": 41000, "new": 700, "output": 180, "tools": [["Bash", {"command": "python -m pytest tests/test_a.py -q"}, 2400, true]], "lines": 3},
+    {"prefix": 41700, "new": 800, "output": 150, "tools": [["Read", {"file_path": "src/a.py", "offset": 40, "limit": 80}, 3100, false]]},
+    {"prefix": 42500, "new": 950, "output": 410, "tools": [["Edit", {"file_path": "src/a.py", "old_string": "a", "new_string": "b"}, 120, false]], "lines": 2},
+    {"prefix": 43450, "new": 300, "output": 120, "tools": [["Bash", {"command": "python -m pytest tests/test_a.py -q"}, 310, false]]},
+    {"turn_ms": 95000}
+  ],
+  "expected": {
+    "requests": 4,
+    "sessions": 1,
+    "input": 8,
+    "output": 860,
+    "turns": 1,
+    "active_ms": 95000,
+    "compactions": 0,
+    "agents": {"main": 4},
+    "tools": {"Bash": {"calls": 2, "errors": 1, "output_chars": 2710}, "Edit": {"calls": 1, "errors": 0, "output_chars": 120}, "Read": {"calls": 1, "errors": 0, "output_chars": 3100}},
+    "families": {"pytest": 2},
+    "warm": {"cache_read": 168650, "cache_write": 2750, "cache_write_1h": 2750, "cache_write_5m": 0},
+    "cold": {"cache_read": 0, "cache_write": 171400, "cache_write_1h": 171400, "cache_write_5m": 0}
+  }
+}
