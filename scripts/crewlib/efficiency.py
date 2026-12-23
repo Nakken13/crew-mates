@@ -28,29 +28,28 @@ MIN_OUTPUT_CHARS = 100_000  # below, one command is easily a large share of noth
 FIRST_CONTEXT = 50_000
 MAX_ADVICE = 3
 MAX_ROWS = 9
+MAX_REST_ROWS = 3
 WIDTH = 120
-CLASSES = ("input", "output", "cache_read", "cache_write")
+CLASSES = telemetry.TOKENS[:4]
 
 _FAILED_RE = re.compile(r"^\s*[-*]\s.*?:\s*(?:FAIL|BLOCKED|NOT RUN)\b", re.MULTILINE)
 _REVIEW_RE = re.compile(r"^Review\s*:(.*)$", re.MULTILINE)
 _FINDINGS_RE = re.compile(r"(\d+)\s+(Critical|Important|Minor)\b")
+_NO_FINDING_RE = re.compile(r"\bno (?:(?:critical|important|minor|serious|or|and),? )*(?:finding|issue)s?\b", re.IGNORECASE)
 _REGRESSION_RE = re.compile(r"^[ \t>*-]*Regression of\s*:(.*)$", re.MULTILINE | re.IGNORECASE)
 
-_figure = telemetry._figure
-
-
-def _now():
-    return events._now()
-
-
-def _context(request):
-    return request.input + request.cache_read + request.cache_write
+_figure, _context = telemetry._figure, telemetry._context
 
 
 # --- attribution ------------------------------------------------------------
 
 def _end(span):
     return float("inf") if span["end"] is None else span["end"]
+
+
+def _covers(span, at):
+    """A deduced end is the time of the last request, which belongs to the period."""
+    return span["start"] <= at and (at < _end(span) or span["estimated"] and at == span["end"])
 
 
 class _Periods:
@@ -63,8 +62,8 @@ class _Periods:
 
     def find(self, session, at):
         """(period, shared): the period of `session` at that time or None, and whether something else shares the moment."""
-        span = next((s for s in reversed(self.by_session.get(session, ())) if s["start"] <= at < _end(s)), None)
-        return span, bool(span) and any(o["start"] <= at < o["end"] for o in span["overlaps"])
+        span = next((s for s in reversed(self.by_session.get(session, ())) if _covers(s, at)), None)
+        return span, bool(span) and any(_covers({**o, "estimated": at == span["end"]}, at) for o in span["overlaps"])
 
 
 def _alone(span, start, end):
@@ -141,8 +140,11 @@ def _first_pass(entry):
     line = _REVIEW_RE.search(entry)
     if not line:
         return None
-    found = _FINDINGS_RE.findall(re.split(r"re-review", line[1], maxsplit=1, flags=re.IGNORECASE)[0])
-    return all(int(n) == 0 or level == "Minor" for n, level in found) if found else None
+    first = re.split(r"re-review", line[1], maxsplit=1, flags=re.IGNORECASE)[0]
+    found = _FINDINGS_RE.findall(first)
+    if found:
+        return all(int(n) == 0 or level == "Minor" for n, level in found)
+    return True if _NO_FINDING_RE.search(first) else None
 
 
 def _validated(spans, entry, now):
@@ -165,7 +167,7 @@ def _regressions(root, entries):
     """Number of tasks that declare a regression of each task."""
     hook = crewlib._hook()
     texts = [text for _, _, text in entries]
-    for folder in ("PROBLEMS", "TODO", "CURRENT_TASKS", "PAUSED"):
+    for folder in hook.LINT_FOLDERS:
         texts += [hook._read_task(path) for path in sorted((root / "crew" / folder).glob("*.md"))]
     return collections.Counter(name.removesuffix(".md") for text in texts
                                for name in {n for line in _REGRESSION_RE.findall(text) for n in re.findall(r"[\w.-]+", line)})
@@ -183,13 +185,14 @@ def _quality(name, spans, entry, regressions, now):
 # --- comparison -------------------------------------------------------------
 
 def _side(tasks, model):
-    """Medians of the tasks that used the model, and the quality of these tasks."""
+    """Medians of the closed tasks not known to have failed (`n`), and the quality of all the closed ones (`closed`)."""
     rows = [(t, m) for t in tasks for m in t["models"] if m["model"] == model]
-    side = {"n": len(rows)}
+    good = [m for t, m in rows if t["validated"]["value"] is not False]
+    side = {"n": len(good), "closed": len(rows)}
     for name in CLASSES:
-        figures = [m["tokens"][name] for _, m in rows]
+        figures = [m["tokens"][name] for m in good]
         kind = "estimated" if any(f["kind"] == "estimated" for f in figures) else "measured"
-        side[name] = _figure(statistics.median(f["value"] for f in figures) if rows else None, len(rows), kind)
+        side[name] = _figure(statistics.median(f["value"] for f in figures) if good else None, len(good), kind)
     passes = [t["first_pass"]["value"] for t, _ in rows if t["first_pass"]["value"] is not None]
     side["first_pass"] = _figure(sum(passes), len(passes), "heuristic")
     for name in ("reopened", "regressions"):
@@ -197,14 +200,13 @@ def _side(tasks, model):
     return side
 
 
-def _compare(here, before, needed):
-    """Closed tasks of two groups, model by model; `before` is None when there is nothing to compare with.
-    `needed`: tasks required in the first group."""
-    here, before = ([t for t in group or () if t["state"] == "closed" and t["validated"]["value"] is not False] for group in (here, before))
+def _compare(here, before):
+    """Closed tasks of two groups, model by model."""
+    here, before = ([t for t in group if t["state"] == "closed"] for group in (here, before))
     models = []
     for model in sorted({m["model"] for t in here for m in t["models"]}):
         sides = {"here": _side(here, model), "before": _side(before, model)}
-        if sides["here"]["n"] >= needed and sides["before"]["n"] >= MIN_TASKS:
+        if min(side["n"] for side in sides.values()) >= MIN_TASKS:
             models.append({"model": model, **sides})
     models.sort(key=lambda m: -m["here"]["n"])
     return {"enough_data": bool(models), "needed": MIN_TASKS, "closed_here": len(here), "closed_before": len(before), "models": models}
@@ -226,24 +228,27 @@ def _long_sessions(main):
                        "Use /clear or a new session between two tasks.")
 
 
-def _reviewer_runs(spans, requests):
-    """The runs are counted for one closure: a reopened task starts again from zero."""
-    cycles, cycle, closed = {}, collections.Counter(), set()
+def _reviewer_runs(spans, requests, after):
+    """`requests`: of all time, as a closure of the period may have begun before it. The runs are counted
+    for one closure: a reopened task starts again from zero."""
+    cycles, cycle, closed = {}, collections.Counter(), {}
     for span in spans:
         cycle[span["task"]] += span["opened_by"] == "reopen"
         cycles[id(span)] = key = (span["task"], cycle[span["task"]])
         if span["state"] == "closed":
-            closed.add(key)
+            closed[key] = max(span["end"], closed.get(key, 0))
+    recent = {key for key, end in closed.items() if end >= after}
     periods, runs = _Periods(spans), collections.defaultdict(set)
     for r in requests:
         span, shared = periods.find(r.session, r.at) if _is_reviewer(r) else (None, False)
-        if span and not shared and cycles[id(span)] in closed:
+        if span and not shared and cycles[id(span)] in recent:
             runs[cycles[id(span)]].add(r.agent)
     above = {key: len(agents) for key, agents in runs.items() if len(agents) > MAX_REVIEWS}
     if above:
         (task, _), most = max(above.items(), key=lambda item: item[1])
-        return _advice("reviewer_runs", "measured", f"more than {MAX_REVIEWS} reviewer runs for one closure",
-                       f"closures with more than {MAX_REVIEWS} reviewer runs: {len(above)} of {len(closed)}, up to {most} runs ({_cut(task, 30)})",
+        deduced = any(span["estimated"] for span in spans if cycles[id(span)] in above)
+        return _advice("reviewer_runs", "estimated" if deduced else "measured", f"more than {MAX_REVIEWS} reviewer runs for one closure",
+                       f"closures with more than {MAX_REVIEWS} reviewer runs: {len(above)} of {len(recent)}, up to {most} runs ({_cut(task, 30)})",
                        "Fix all findings, then ask for one re-review of the corrections only.")
 
 
@@ -273,25 +278,33 @@ def _shared_reads(scope, calls):
         if call.tool == "Read" and call.target_hash and not call.error:
             reads[call.target_hash].append(call)
     for target, group in reads.items():
-        for n, first in enumerate(group):
-            window = [c for c in group[n:] if c.at - first.at < store.DAY_SEC]
-            sessions = len({c.session for c in window})
-            if sessions > max(1, found.get(target, 1)) and any(id(c) in inside for c in window):
-                found[target] = sessions
+        start, here, sessions = 0, 0, collections.Counter()  # of the reads of the last 24 h, in time order
+        for call in group:
+            sessions[call.session] += 1
+            here += id(call) in inside
+            while call.at - group[start].at >= store.DAY_SEC:
+                old = group[start]
+                start += 1
+                here -= id(old) in inside
+                sessions[old.session] -= 1
+                if not sessions[old.session]:
+                    del sessions[old.session]
+            if here and len(sessions) > max(1, found.get(target, 1)):
+                found[target] = len(sessions)
     if found:
         return _advice("shared_reads", "heuristic", "the same file read by several sessions within 24 h",
                        f"files read by several sessions within 24 h: {len(found)}, up to {max(found.values())} sessions for one file",
                        "Note what was learned (AGENTS.md or crew knowledge) so the next session need not look again.")
 
 
-def _first_request(requests, sessions):
-    """`requests`: all those of the main conversations; `sessions`: those that started in the scope."""
+def _first_request(requests, inside):
+    """`requests`: all those of the main conversations; `inside`: ids of the ones in the scope."""
     first = {}
     for r in requests:
         first.setdefault(r.session, r)
     by_model = collections.defaultdict(list)
-    for session, r in first.items():
-        if session in sessions:
+    for r in first.values():
+        if id(r) in inside:
             by_model[r.model].append(_context(r))
     above = [(len(sizes), model, statistics.median(sizes)) for model, sizes in by_model.items() if statistics.median(sizes) > FIRST_CONTEXT]
     if above:
@@ -301,16 +314,13 @@ def _first_request(requests, sessions):
                        "Turn off the plugins and MCP servers you do not use (/plugin, /mcp).")
 
 
-def _all_advice(spans, scope, history):
-    """`scope`, `history`: (requests, calls) of the report and of all time. Most useful first."""
+def _all_advice(spans, scope, history, after):
+    """`scope`, `history`: (requests, calls) of the report, which starts at `after`, and of all time. Most useful first."""
     requests, calls = scope
     main = [r for r in requests if r.agent is None]
     everything = [r for r in history[0] if r.agent is None]
-    started, inside = {}, set(map(id, main))
-    for r in everything:
-        started.setdefault(r.session, id(r) in inside)
-    found = (_long_sessions(main), _reviewer_runs(spans, requests), _output_family(calls), _shared_reads(calls, history[1]),
-             _first_request(everything, {s for s, here in started.items() if here}))
+    found = (_long_sessions(main), _reviewer_runs(spans, history[0], after), _output_family(calls), _shared_reads(calls, history[1]),
+             _first_request(everything, set(map(id, main))))
     return [a for a in found if a]
 
 
@@ -376,43 +386,41 @@ def _rows(name, item):
     return lines
 
 
-def _comparison_lines(comparison, scope):
+def _comparison_lines(comparison):
     if not comparison["enough_data"]:
         found = f"{comparison['closed_here']} closed here, {comparison['closed_before']} to compare with"
-        return [f"Comparison: not enough data ({found}; {MIN_TASKS} needed with the same model)."]
+        return [f"Comparison: not enough data ({found}; {MIN_TASKS} needed on each side with the same model)."]
     m = comparison["models"][0]
     here, before = m["here"], m["before"]
     tokens = ", ".join(f"{name.replace('_', ' ')} {_cell(before[name])} → {_cell(here[name])}" for name in CLASSES[1:])
+    passes = " → ".join(f"{_cell(side['first_pass'])}/{side['first_pass']['n']}" for side in (before, here))
+    rest = ", ".join(f"{name} {_cell(before[name])} → {_cell(here[name])}" for name in ("reopened", "regressions"))
+    return [f"Earlier → this period, {_cut(_model(m['model']), 20)}, closed tasks of any size and risk:",
+            f"  medians ({before['n']} → {here['n']} not failed): {tokens}",
+            f"  all {before['closed']} → {here['closed']}: first review passed {passes}, {rest}"]
 
-    def quality(side):
-        return f"{_cell(side['first_pass'])}/{side['first_pass']['n']}, {_cell(side['reopened'])}, {_cell(side['regressions'])}"
 
-    return [f"{'Other tasks → this one' if scope == 'task' else 'Earlier tasks → this period'}, {_cut(_model(m['model']), 20)},"
-            f" {before['n']} and {here['n']} closed tasks of any size and risk; medians of tokens:",
-            f"  {tokens}", f"  first pass without a serious finding, reopened, regressions: {quality(before)} → {quality(here)}"]
+def _fit(items, limit):
+    """Lines of the items that fit in `limit`, then a line telling that some are missing."""
+    shown = []
+    for name, item in items:
+        rows = _rows(name, item)
+        if len(shown) + len(rows) > limit:
+            return [*(shown or rows[:limit]), "… more in the JSON output"]
+        shown += rows
+    return shown
 
 
 def _report(out, title, partial):
     lines = [title + (f" · {partial} transcripts not readable: partial figures" if partial else ""), "",
              _line([name if out["view"] == "tasks" or name != "Task" else "Session" for name, _ in COLUMNS])]
-    items = [(t["task"], t) for t in out["tasks"]] or [(s["session"], s) for s in out["sessions"]]
-    shown = []
-    for n, (name, item) in enumerate(items):
-        rows = _rows(name, item)
-        if shown and len(shown) + len(rows) > MAX_ROWS:
-            lines += [*shown, f"… {len(items) - n} more (in the JSON output)"]
-            break
-        shown += rows[:MAX_ROWS]
-    else:
-        lines += shown
+    lines += _fit([(t["task"], t) for t in out["tasks"]] or [(s["session"], s) for s in out["sessions"]], MAX_ROWS)
     if out["view"] == "tasks":
         rest = out["unattributed"]
         if rest["models"]:
-            lines.append(_line(["(unattributed)", "all" if len(rest["models"]) > 1 else _model(rest["models"][0]["model"]),
-                                _short(rest["shared"] + rest["outside"]), "-", *(_cell(rest["tokens"][c]) for c in CLASSES)]))
+            lines += _fit([("(unattributed)", rest)], MAX_REST_ROWS)
             lines.append(f"  {rest['shared']} requests at a moment shared by several tasks or sessions, {rest['outside']} outside any task")
-        lines += _comparison_lines(out["comparison"], out["scope"])
-    lines.append("")
+        lines += _comparison_lines(out["comparison"])
     more = f" (+{out['more_advice']} in the JSON output)" if out["more_advice"] else ""
     lines.append(f"Worth doing{more}:" if out["advice"] else "Worth doing: nothing above the thresholds.")
     for n, a in enumerate(out["advice"], 1):
@@ -434,8 +442,61 @@ def _chosen(spans, name):
     if name:
         name = name.removesuffix(".md")
         return name if any(s["task"] == name for s in spans) else None
+    if not spans:
+        return None
     own = [s for s in spans if s["session"] == os.environ.get("CLAUDE_CODE_SESSION_ID")]
     return max(own or spans, key=lambda s: s["start"])["task"]
+
+
+def _session_view(usage, scope, after):
+    """Before any task was recorded (projects updated today): (part of the answer, title, requests, calls)."""
+    requests, calls, turns = usage
+    requests = [r for r in requests if r.at >= after]
+    if scope == "task" and requests:
+        requests = [r for r in requests if r.session == requests[-1].session]
+    works = collections.defaultdict(_Work)
+    for r in requests:
+        works[r.session].requests.append(r)
+    calls = [c for c in calls if c.at >= after and c.session in works]
+    for call in calls:
+        works[call.session].calls.append(call)
+    for at, ms, session in turns:
+        if at >= after and session in works:
+            works[session].active.append(ms / 1000)
+    sessions = [{"session": s, **_usage(w)} for s, w in sorted(works.items(), key=lambda item: -item[1].requests[-1].at)]
+    return {"view": "sessions", "tasks": [], "sessions": sessions}, f"{len(sessions)} sessions (no task recorded yet)", requests, calls
+
+
+def _task_view(root, spans, usage, chosen, after):
+    """Same answer from the periods of work, for the task `chosen` or for those of the period."""
+    requests, calls, turns = usage
+    works, shared, outside = _attribute(spans, requests, calls, turns)
+    entries, now = telemetry.history(root) or [], events._now()
+    texts, regressions, by_task = {}, _regressions(root, entries), collections.defaultdict(list)
+    for task, _, text in entries:
+        texts.setdefault(task, text)  # the newest entry of a reopened task
+    for span in spans:
+        by_task[span["task"]].append(span)
+    if chosen:
+        here, periods = {chosen}, _Periods(by_task[chosen])
+        requests, calls = works[chosen].requests, works[chosen].calls
+        shared, outside = [r for r in shared if periods.find(r.session, r.at)[0]], []
+    else:
+        here = {task for task, own in by_task.items() if any(_end(s) > after for s in own)}
+        requests, calls, shared, outside = ([x for x in rows if x.at >= after] for rows in (requests, calls, shared, outside))
+    shown, others = [], []
+    for task, own in sorted(by_task.items(), key=lambda item: -max(s["start"] for s in item[1])):
+        estimated = any(s["estimated"] for s in own)
+        (shown if task in here else others).append(
+            {"task": task, "state": own[-1]["state"], "estimated": estimated,
+             **_usage(works[task], estimated), **_quality(task, own, texts.get(task), regressions, now)})
+    rest, deduced = _Work(), any(t["estimated"] for t in shown)  # a deduced bound also moves what is left
+    rest.requests = shared + outside
+    out = {"view": "tasks", "tasks": shown, "sessions": [],
+           "unattributed": {"kind": "estimated" if deduced else "measured", "estimated": deduced,
+                            "shared": len(shared), "outside": len(outside), **_usage(rest, deduced)},
+           "comparison": _compare(shown, others)}
+    return out, f"{len(shown)} tasks, {len({r.session for r in requests})} sessions", requests, calls
 
 
 def report(root, scope, name=None):
@@ -451,69 +512,21 @@ def report(root, scope, name=None):
         return _nothing("unavailable", str(exc))
     if not requests:
         return _nothing("empty", "no usage found in the transcripts of this project.")
-    now, spans = _now(), log["intervals"]
-    after = now - WEEK_DAYS * store.DAY_SEC if scope == "week" else 0
-    turns = [(at, ms, session) for kind, at, ms, session in moments if kind == "turn"]
-    periods = {"week": f"last {WEEK_DAYS} days", "all": f"since {datetime.date.fromtimestamp(requests[0].at)}"}
+    spans = log["intervals"]
+    chosen = _chosen(spans, name) if scope == "task" else None
+    if name and not chosen:
+        return {"ok": False, "error": f"no recorded work on task {name!r}"}
+    after = events._now() - WEEK_DAYS * store.DAY_SEC if scope == "week" else 0
+    usage = requests, calls, [(at, ms, session) for kind, at, ms, session in moments if kind == "turn"]
+    view, title, *used = _task_view(root, spans, usage, chosen, after) if spans else _session_view(usage, scope, after)
+    period = {"week": f"last {WEEK_DAYS} days", "all": f"since {datetime.date.fromtimestamp(requests[0].at)}",
+              "task": f"task {_cut(chosen, 50)}" if chosen else "latest session"}[scope]
+    shown = {t["task"] for t in view["tasks"]}
+    advice = _all_advice([s for s in spans if s["task"] in shown], used, (requests, calls), after)
     partial = unavailable + len(done["unreadable"])
-
-    if not spans:  # projects updated today: no task was recorded yet
-        if name:
-            return {"ok": False, "error": f"no recorded work on task {name!r}"}
-        used = [r for r in requests if r.at >= after]
-        if scope == "task" and used:
-            used = [r for r in used if r.session == used[-1].session]
-        works = collections.defaultdict(_Work)
-        for r in used:
-            works[r.session].requests.append(r)
-        used_calls = [c for c in calls if c.at >= after and c.session in works]
-        for call in used_calls:
-            works[call.session].calls.append(call)
-        for at, ms, session in turns:
-            if at >= after and session in works:
-                works[session].active.append(ms / 1000)
-        sessions = [{"session": s, **_usage(w)} for s, w in sorted(works.items(), key=lambda item: -item[1].requests[-1].at)]
-        out = {"view": "sessions", "tasks": [], "sessions": sessions}
-        title = f"{periods.get(scope, 'latest session')}, {len(sessions)} sessions (no task recorded yet)"
-    else:
-        chosen = _chosen(spans, name) if scope == "task" else None
-        if scope == "task" and chosen is None:
-            return {"ok": False, "error": f"no recorded work on task {name!r}"}
-        works, shared, outside = _attribute(spans, requests, calls, turns)
-        entries = telemetry.history(root) or []
-        texts, regressions, by_task = {}, _regressions(root, entries), collections.defaultdict(list)
-        for title, _, text in entries:
-            texts.setdefault(title.strip("`"), text)  # the newest entry of a reopened task
-        for span in spans:
-            by_task[span["task"]].append(span)
-        tasks = {}
-        for task, own in sorted(by_task.items(), key=lambda item: -max(s["start"] for s in item[1])):
-            estimated = any(s["estimated"] for s in own)
-            tasks[task] = {"task": task, "state": own[-1]["state"], "estimated": estimated,
-                           **_usage(works.get(task) or _Work(), estimated), **_quality(task, own, texts.get(task), regressions, now)}
-        if scope == "task":
-            own = _Periods(by_task[chosen])
-            here = {chosen}
-            used, used_calls = works[chosen].requests, works[chosen].calls
-            shared, outside = [r for r in shared if own.find(r.session, r.at)[0]], []
-        else:
-            here = {task for task, own in by_task.items() if any(_end(s) > after for s in own)}
-            used, used_calls, shared, outside = ([x for x in rows if x.at >= after] for rows in (requests, calls, shared, outside))
-        rest = _Work()
-        rest.requests = shared + outside
-        sums = telemetry._token_sums(rest.requests)
-        shown = [t for task, t in tasks.items() if task in here]
-        others = [t for task, t in tasks.items() if task not in here]
-        out = {"view": "tasks", "tasks": shown, "sessions": [],
-               "unattributed": {"kind": "measured", "shared": len(shared), "outside": len(outside), "models": _usage(rest)["models"],
-                                "tokens": {c: _figure(sums[c], len(rest.requests)) for c in CLASSES}},
-               "comparison": _compare(shown, others, 1 if scope == "task" else MIN_TASKS)}
-        title = f"task {_cut(chosen, 50)}" if chosen else f"{periods[scope]}, {len(shown)} tasks, {len({r.session for r in used})} sessions"
-
-    advice = _all_advice([s for s in spans if any(t["task"] == s["task"] for t in out["tasks"])], (used, used_calls), (requests, calls))
-    out = {"ok": True, "state": "partial" if partial else "ok", "scope": scope, **out,
+    out = {"ok": True, "state": "partial" if partial else "ok", "scope": scope, **view,
            "advice": advice[:MAX_ADVICE], "more_advice": max(0, len(advice) - MAX_ADVICE)}
-    out["report"] = _report(out, f"Efficiency · {title}", partial)
+    out["report"] = _report(out, f"Efficiency · {period}, {title}", partial)
     return out
 
 

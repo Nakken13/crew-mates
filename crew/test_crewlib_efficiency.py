@@ -13,7 +13,7 @@ import crew_hook as h  # noqa: E402
 from crewlib import efficiency, events, store, telemetry  # noqa: E402
 from test_crewlib_telemetry import T0, Project, _call, project  # noqa: E402,F401
 
-HOUR, DAY = 3600, 86400
+DAY = store.DAY_SEC
 OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
 
 
@@ -127,6 +127,18 @@ def test_two_tasks_open_in_one_session_share_their_usage(world):
     assert out["unattributed"]["shared"] == 1 and _task(out, "a")["models"] == []
 
 
+@pytest.mark.parametrize("log", [
+    [(0, "start", "a", "s1"), (5, "start", "b", "s1")],  # one killed session, two tasks
+    [(0, "start", "a", "s1"), (5, "resume", "a", "s2"), (90, "close", "a", "s2")],  # two sessions, the first one killed
+])
+def test_the_last_request_of_a_killed_session_stays_shared(world, log):
+    world.log(*log)
+    world.ask(10)
+    world.ask(20)
+    out = world.run("all")
+    assert (out["unattributed"]["shared"], out["unattributed"]["outside"]) == (2, 0)
+
+
 def test_models_are_never_averaged_together(world):
     world.task("a", 0, 100)
     world.ask(10, usage=(0, 1, 1000, 0))
@@ -173,8 +185,26 @@ def test_a_deduced_period_makes_the_figures_estimated(world):
     world.ask(20)
     out = world.run("all")
     task = _task(out, "a")
-    assert task["state"] == "lost" and task["models"][0]["requests"]["kind"] == "estimated"
+    assert task["state"] == "lost" and task["models"][0]["requests"] == {"value": 2, "n": 2, "kind": "estimated"}
     assert "a ≈" in out["report"]
+
+
+def test_what_is_left_next_to_a_deduced_period_is_estimated_too(world):
+    world.log((0, "start", "a", "s1"))
+    world.ask(10)
+    world.ask(-50)
+    out = world.run("all")
+    assert out["unattributed"]["kind"] == out["unattributed"]["models"][0]["requests"]["kind"] == "estimated"
+    assert "(unattributed) ≈" in out["report"]
+
+
+def test_unattributed_usage_is_shown_by_model(world):
+    world.task("a", 0, 100)
+    world.ask(500, usage=(0, 1, 1000, 0))
+    world.ask(510, usage=(0, 1, 3000, 0), model=SONNET)
+    lines = world.run("all")["report"].splitlines()
+    n = next(n for n, line in enumerate(lines) if line.startswith("(unattributed)"))
+    assert {"opus-5-6", "sonnet-5-6"} == {line[22:32].strip() for line in lines[n:n + 2]}
 
 
 # --- quality ----------------------------------------------------------------
@@ -184,6 +214,10 @@ def test_a_deduced_period_makes_the_figures_estimated(world):
     ("Review: deep. Pass 1: 0 Critical, 0 Important, 2 Minor.", True),
     ("Review: deep. Pass 1: 1 Critical (x), 2 Minor. Re-review: closed.", False),
     ("Review: standard. 2 Important, fixed.", False),
+    ("Review: deep. Pass 1: no findings. Cleanup run: 3 applied.", True),
+    ("Review: deep. Pass 1: no Critical or Important finding.", True),
+    ("Review: deep. Pass 1: a data loss bug, fixed, no other findings.", None),
+    ("Review: standard. Two serious bugs fixed; no remaining issue.", None),
     ("Review: quick, own read of the diff.", None),
     ("No line about it: 3 Important files.", None),
 ])
@@ -193,6 +227,12 @@ def test_first_pass_is_read_from_the_history_entry(world, review, expected):
     figure = _task(world.run("all"), "a")["first_pass"]
     assert figure["value"] is expected
     assert figure["kind"] == ("unavailable" if expected is None else "heuristic")
+
+
+def test_a_history_title_is_read_as_the_hook_does(world):
+    world.task("a", 0, 100)
+    world.history(("`a.md` (second part)", "Review: standard. 1 Minor."))
+    assert _task(world.run("all"), "a")["first_pass"]["value"] is True
 
 
 def test_validated_needs_fourteen_days_without_reopening(world):
@@ -273,7 +313,7 @@ def test_nothing_imported_gives_one_line(world):
     assert out["ok"] and out["state"] == "empty" and len(out["report"].splitlines()) == 1
 
 
-def test_an_unavailable_store_gives_one_line_with_the_reason(world, monkeypatch):
+def test_an_unavailable_store_gives_one_line_with_the_reason(world):
     world.ask(50)
     (world.project.root / "crew" / ".local").write_text("a file, not a folder", encoding="utf-8")
     out = world.run("all")
@@ -315,6 +355,44 @@ def test_medians_are_compared_from_eight_tasks_with_their_quality(world):
     assert "reopened" in out["report"] and "not enough data" not in out["report"]
 
 
+def test_the_comparison_counts_the_reopened_tasks_its_medians_leave_out(world):
+    _closed(world, 8, 0, "old", 100)
+    _closed(world, 12, 9, "new", 200)
+    for n in range(4):
+        world.log((9 * DAY + 5000 + n * 100, "resume", f"new{n}", "s1"), (9 * DAY + 5050 + n * 100, "close", f"new{n}", "s1"))
+    world.now = 10 * DAY
+    out = world.run("week")
+    here = out["comparison"]["models"][0]["here"]
+    assert (here["n"], here["closed"], here["reopened"]["value"]) == (8, 12, 4)
+    assert "reopened 0 → 4" in out["report"]
+
+
+def test_the_longest_report_loses_no_figure_of_the_comparison(world):
+    """Estimated medians, more models than fit and three pieces of advice at once."""
+    for prefix, day in (("old", 0), ("new", 9)):
+        for n in range(10):
+            at, session = day * DAY + n * 100, f"{prefix}{n}"
+            world.log((at, "start", f"{prefix}{n}", session), (at + 9, "pause", f"{prefix}{n}", session))
+            world.log((at + 10, "resume", f"{prefix}{n}", session), (at + 50, "close", f"{prefix}{n}", "other"))
+            world.ask(at + 20, session, usage=(999_000, 999_000, 999_000_000, 999_000_000), tools=[("Read", {"file_path": "/x"}, 20_000)])
+            for r in range(3):
+                world.ask(at + 5, session, agent=f"r{prefix}{n}-{r}")
+    for n in range(5):
+        world.ask(9 * DAY + 5000 + n, "s9", model=f"claude-model-{n}")
+    world.now = 10 * DAY
+    out = world.run("week")
+    lines = out["report"].splitlines()
+    first = next(n for n, line in enumerate(lines) if line.startswith("Earlier"))
+    assert len(lines) == 30 and len(out["advice"]) == 3 and "≈" in lines[first + 1]
+    assert not any("…" in line for line in lines[first:])
+
+
+def test_one_task_is_never_compared_with_a_median(world):
+    _closed(world, 9, 0, "old", 100)
+    out = world.run("task")
+    assert out["comparison"]["enough_data"] is False and "not enough data" in out["report"]
+
+
 def test_sixteen_tasks_of_two_models_are_not_enough(world):
     for day, model in ((0, OPUS), (9, SONNET)):
         for n in range(8):
@@ -349,6 +427,15 @@ def test_reviewer_runs_are_counted_for_each_closure(world):
     assert "reviewer_runs" not in world.rules()
 
 
+def test_reviewer_runs_of_a_closure_that_began_before_the_period_are_all_counted(world):
+    world.log((0, "start", "a", "s1"), (100, "close", "a", "s1"), (DAY, "resume", "a", "s1"), (9 * DAY, "close", "a", "s1"))
+    for n, at in enumerate((10, 2 * DAY, 2 * DAY + 5, 8 * DAY)):
+        world.ask(at, agent=f"r{n}")
+    world.now = 10 * DAY
+    found = [a for a in world.run("week")["advice"] if a["rule"] == "reviewer_runs"]
+    assert found and "1 of 1, up to 3 runs" in found[0]["evidence"]
+
+
 @pytest.mark.parametrize("size, fires", [(20_000, False), (20_100, True)])
 def test_advice_output_family(world, size, fires):
     rest = [("Bash", {"command": f"{name} x"}, (100_000 - size) // 5) for name in ("git status", "ls", "cat", "grep", "find")]
@@ -368,6 +455,13 @@ def test_advice_file_read_by_several_sessions(world, session, gap, fires):
     world.ask(10, tools=[("Read", {"file_path": "/x/a.py"}, 10)])
     world.ask(10 + gap, session=session, tools=[("Read", {"file_path": "/x/a.py"}, 10)])
     assert ("shared_reads" in world.rules()) is fires
+
+
+def test_shared_reads_are_counted_within_any_day_not_over_the_whole_time(world):
+    for n, at in enumerate((0, 0.4, 0.8, 1.2, 1.6)):
+        world.ask(10 + int(at * DAY), session=f"s{n}", tools=[("Read", {"file_path": "/x/a.py"}, 10)])
+    found = next(a for a in world.run("all")["advice"] if a["rule"] == "shared_reads")
+    assert "1, up to 3 sessions" in found["evidence"]
 
 
 @pytest.mark.parametrize("context, fires", [(50_000, False), (50_001, True)])
@@ -415,6 +509,14 @@ def test_a_full_report_stays_within_thirty_lines_and_120_columns(world):
         out = world.run(scope)  # checks the size
         assert out["advice"]
     assert "more" in world.run("all")["report"]
+
+
+def test_models_that_do_not_fit_are_announced(world):
+    world.task("a", 0, 100)
+    for n in range(12):
+        world.ask(10 + n, model=f"claude-model-{n}")
+        world.ask(200 + n, model=f"claude-model-{n}")
+    assert world.run("all")["report"].count("more in the JSON output") == 2
 
 
 def test_every_figure_has_a_label(world):

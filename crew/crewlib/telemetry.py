@@ -716,11 +716,15 @@ def _tool_figures(tools, output, scope):
     }.items()}
 
 
+def _context(request):
+    return request.input + request.cache_read + request.cache_write
+
+
 def _context_figures(requests):
     """Figures on the size of the context; `requests`: those of the main conversations, in time order."""
     contexts, first, longest = [], {}, collections.Counter()
     for r in requests:
-        size = r.input + r.cache_read + r.cache_write
+        size = _context(r)
         contexts.append(size)
         first.setdefault(r.session, size)
         longest[r.session] = max(longest[r.session], size)
@@ -735,7 +739,7 @@ def _context_figures(requests):
 
 
 def history(root):
-    """[(title, date, text)] of the task history then its archive, newest first; None when there is no history."""
+    """[(task, date, text)] of the task history then its archive, newest first; None when there is no history."""
     hook = crewlib._hook()
     folder = hook._resolve_main_root(pathlib.Path(root)) / "crew" / "CLAUDE_CONTEXT"
     files = [path for new in ("HISTORY.md", "HISTORY_ARCHIVE.md") for path in (folder / new, folder / hook.LEGACY_NAMES[new]) if path.is_file()]
@@ -748,7 +752,8 @@ def history(root):
         for header, following in zip(headers, [*headers[1:], None]):
             m = hook._HISTORIQUE_DATE_RE.match(header["rest"])
             if m:
-                entries.append((m["title"], m["date"], text[header.end():following.start() if following else None]))
+                task = next(iter(m["title"].split()), "").strip("`*").removesuffix(".md")  # as crew_hook._history_slugs
+                entries.append((task, m["date"], text[header.end():following.start() if following else None]))
     return entries
 
 
