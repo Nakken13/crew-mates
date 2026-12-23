@@ -60,7 +60,7 @@ on demand    -> /crew-efficiency: transcripts + events -> report, 0 token
 
 ### D2 — One local store, SQLite, disposable
 - **Options:** JSON files (today's metrics file loses updates between sessions, A1); one database per feature; one SQLite file.
-- **Choice:** a single SQLite file from the standard library, `PRAGMA user_version` for the schema, short transactions with a busy timeout. Corrupt or newer schema → renamed aside and recreated.
+- **Choice:** a single SQLite file from the standard library, `PRAGMA user_version` for the schema, short transactions with a busy timeout. Corrupt file → renamed aside and recreated. Schema newer than the engine → left untouched, store unavailable to that engine (owner decision, 2026-12-23: worktrees with different engine versions share the store, replacing it lost the history).
 - **Trade-off:** not diffable, acceptable since only task events are not rebuildable. FTS5 is optional (checked at run time, `LIKE` fallback).
 - **Mods** never open the database: they run `crew_tools.py` or read a JSON it wrote.
 

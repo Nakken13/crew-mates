@@ -20,12 +20,13 @@ ECHO = "def cli(argv):\n    return {'ok': True, 'argv': argv, 'text': 'é✓'}\n
 
 @pytest.fixture
 def engine(tmp_path):
-    """<tmp>/mon projét/crew with the dispatcher, the hook and the package."""
+    """<tmp>/mon projét/crew with the dispatcher, the hook and a package without any command."""
     crew = tmp_path / "mon projét" / "crew"
     (crew / "CLAUDE_CONTEXT").mkdir(parents=True)
     for name in ("crew_tools.py", "crew_hook.py"):
         shutil.copyfile(CREW / name, crew / name)
-    shutil.copytree(CREW / "crewlib", crew / "crewlib", ignore=shutil.ignore_patterns("__pycache__"))
+    (crew / "crewlib").mkdir()
+    shutil.copyfile(CREW / "crewlib" / "__init__.py", crew / "crewlib" / "__init__.py")
     return crew
 
 
