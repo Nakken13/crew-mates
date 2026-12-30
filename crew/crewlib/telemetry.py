@@ -700,13 +700,7 @@ def history(root):
         return None
     entries = []
     for path in files:
-        text = hook._HISTORIQUE_COMMENT_RE.sub("", hook._read_task(path))
-        headers = list(hook._HISTORIQUE_HEADER_RE.finditer(text))
-        for header, following in zip(headers, [*headers[1:], None]):
-            m = hook._HISTORIQUE_DATE_RE.match(header["rest"])
-            if m:
-                task = next(iter(m["title"].split()), "").strip("`*").removesuffix(".md")  # as crew_hook._history_slugs
-                entries.append((task, m["date"], text[header.end():following.start() if following else None]))
+        entries += [(e.slug, e.date.isoformat(), e.body) for e in hook.history_entries(hook._read_task(path)) if e.slug and e.date]
     return entries
 
 

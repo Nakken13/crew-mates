@@ -665,6 +665,13 @@ def test_checkpoints_of_tasks_closed_long_ago_are_deleted(plain):
     assert left == {"recent", "reopened", "closed-again", "commented", "unknown"}
 
 
+def test_retention_reads_a_date_first_history(plain):
+    for slug in ("old", "recent"):
+        _old(plain, slug)
+    _history(plain, (_days_ago(13), "recent (batch « x »)"), (_days_ago(15), "old (batch « x »)"), (_days_ago(15), " "))
+    assert checkpoint.cli(["prune"]) == {"ok": True, "deleted": ["old"]}
+
+
 def test_a_save_applies_the_retention(plain):
     _old(plain, "old")
     _history(plain, ("old", _days_ago(15)))

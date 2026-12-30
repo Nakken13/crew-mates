@@ -107,7 +107,7 @@ def repo(tmp_path, monkeypatch):
     return root, dirs, ctx
 
 
-def _simulate_closure(root, dirs, ctx, slug):
+def _simulate_closure(root, dirs, ctx, slug, heading=None):
     """Simulates what the hook has already done before calling auto_commit_closure:
     the CURRENT_TASKS/<slug>.md file disappears (it was tracked), HISTORIQUE.md
     gains an entry. Both changes are left UNSTAGED,
@@ -118,7 +118,7 @@ def _simulate_closure(root, dirs, ctx, slug):
     _git(root, "commit", "-qm", f"seed: {slug} in CURRENT_TASKS")
     task_file.unlink()
     histo = ctx / "HISTORIQUE.md"
-    histo.write_text(histo.read_text(encoding="utf-8") + f"\n## {slug}\nWhat: done.\n", encoding="utf-8")
+    histo.write_text(histo.read_text(encoding="utf-8") + f"\n## {heading or slug}\nWhat: done.\n", encoding="utf-8")
 
 
 def test_auto_commit_closure_creates_commit_with_scope_and_message(repo):
@@ -900,6 +900,75 @@ def test_rotate_historique_entries_no_op_when_nothing_old():
     assert slugs == []
     assert kept == text
     assert archived == ""
+
+
+@pytest.mark.parametrize("rest, slug, date", [
+    ("my-task — 2026-12-30", "my-task", "2026-12-30"),
+    ("2026-12-30 — my-task (batch « x »)", "my-task", "2026-12-30"),
+    ("`my-task.md` (second part) — 2026-12-30 (evening)", "my-task", "2026-12-30"),
+    ("2026-12-30 — **my-task** — follows 2025-01-01", "my-task", "2026-12-30"),
+    ("**2026-12-30** — `my-task.md`", "my-task", "2026-12-30"),
+    ("2026-12-30: my-task", "my-task", "2026-12-30"),
+    ("2026-12-30 — 3f-cleanup", "3f-cleanup", "2026-12-30"),
+    ("2026-12-30-my-task — 2026-12-31", "2026-12-30-my-task", "2026-12-31"),
+    ("my-task — 20/12", "my-task", None),
+    ("20/12 — my-task", "my-task", None),
+    ("20/12/2026 — my-task", "my-task", None),
+    ("2026-02-30 — my-task", "my-task", None),
+    ("my-task", "my-task", None),
+    ("2026-12-30 — my-task: did x", "my-task", "2026-12-30"),
+    ("`my-task.md`: did x — 2026-12-30", "my-task", "2026-12-30"),
+    ("2026-12-30 (evening, late) — my-task (batch « x »)", "my-task", "2026-12-30"),
+    ("2026-12-30 14:30 — my-task", "my-task", "2026-12-30"),
+    ("2026-12-30 14h30 — my-task", "my-task", "2026-12-30"),
+    ("2026-12-30 14h, (evening): my-task", "my-task", "2026-12-30"),
+    ("2026-12-30T10:00 — my-task", "my-task", None),
+    ("2026-12-30T10:00:00.5+01:00 — my-task", "my-task", None),
+    ("1.10.11 — 2026-12-30", "1.10.11", "2026-12-30"),
+    ("2026-12-30 — 1.10.11", "1.10.11", "2026-12-30"),
+    ("2026.1.15 — 2026-12-30", "2026.1.15", "2026-12-30"),
+    ("24h — 2026-12-30", "24h", "2026-12-30"),
+    ("2026-12-30 — 24h", "24h", "2026-12-30"),
+    ("`.env-fix`. — 2026-12-30", ".env-fix", "2026-12-30"),
+    ("2026/12/30 — my-task", "my-task", None),
+    ("30.12.2026 — my-task", "my-task", None),
+    ("30-12-2026 — my-task", "my-task", None),
+    ("_2026-12-30_ — _my-task", "_my-task", "2026-12-30"),
+    ("2026-12-30 (evening)", "", "2026-12-30"),
+    ("2026-12-30", "", "2026-12-30"),
+    ("2026-12-30 —", "", "2026-12-30"),
+    ("20/12", "", None),
+    ("  ", "", None),
+])
+def test_history_heading_reads_both_orders(rest, slug, date):
+    assert h.history_heading(rest) == (slug, date and datetime.date.fromisoformat(date))
+
+
+def test_history_entries_keep_the_positions_of_the_text():
+    text = "# H\n<!-- é\n## old — 2026-01-01\n-->\n## a — 2026-01-02 <!-- x -->\nbody <!-- y --> end\n## 2026-01-03\n"
+    first, second = h.history_entries(text)
+    assert (first.slug, first.date, first.heading) == ("a", datetime.date(2026, 1, 2), "a — 2026-01-02")
+    assert first.body.split() == ["body", "end"]
+    assert text[first.start:first.end] == "## a — 2026-01-02 <!-- x -->\nbody <!-- y --> end\n"
+    assert (second.slug, second.heading, text[second.start:second.end]) == ("", "2026-01-03", "## 2026-01-03\n")
+    assert list(h.history_entries("# H\nno entry\n")) == []
+
+
+def test_history_slugs_reads_date_first_headings(repo):
+    root, dirs, ctx = repo
+    (ctx / "HISTORIQUE.md").write_text(
+        "# H\n\n<!--\n## 2026-01-01 — commented\n-->\n## 2026-12-30 — new-task (batch « x »)\nWhat: x\n\n"
+        "## old-task — 2026-12-01\nWhat: x\n\n## 2026-11-30\nWhat: a day without a task.\n\n##  \n", encoding="utf-8")
+    assert h._history_slugs() == {"new-task.md", "old-task.md"}
+
+
+def test_rotate_historique_entries_archives_date_first_entries():
+    text = ("# H\n\n## 2026-08-20 — recent-task (batch « x »)\nWhat: x.\n\n## 2025-01-10 — old-task (batch « y »)\nWhat: y.\n\n"
+            "## 2025-01-09\nWhat: a day without a task.\n\n## 20/12 — no-year\nWhat: z.\n\n")
+    kept, archived, slugs = h.rotate_historique_entries(text, datetime.date(2026, 3, 1))
+    assert slugs == ["old-task", "2025-01-09"], "an entry without a task is named by its heading"
+    assert "recent-task" in kept and "no-year" in kept and "old-task" not in kept
+    assert archived.startswith("## 2025-01-10 — old-task (batch « y »)\n"), "the heading is never rewritten"
 
 
 def test_rotate_historique_writes_archive_and_trims_live_file(repo, monkeypatch):
@@ -3463,10 +3532,11 @@ def _batch(root):
     return (root / "crew" / "CLAUDE_BATCH.md").read_text(encoding="utf-8")
 
 
-def test_finalize_closure_strikes_batch_line_when_history_entry(repo):
+@pytest.mark.parametrize("heading", [None, "2026-12-23 — my-task (batch « x »)"])
+def test_finalize_closure_strikes_batch_line_when_history_entry(repo, heading):
     root, dirs, ctx = repo
     (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
-    _simulate_closure(root, dirs, ctx, "my-task")
+    _simulate_closure(root, dirs, ctx, "my-task", heading)
     assert h.finalize_closure({"my-task.md"}) == ["my-task"]
     txt = _batch(root)
     assert "1. ~~`my-task.md`~~" in txt
@@ -3538,9 +3608,13 @@ def test_strike_batch_lines_edge_cases():
     assert h.strike_batch_lines("1. `a.md`\r\n", ["a"]) == "1. ~~`a.md`~~\r\n"
 
 
-@pytest.mark.parametrize("ignored", [True, False])
-def test_finalize_closure_reads_a_history_that_git_does_not_follow(repo, ignored):
+@pytest.mark.parametrize("ignored, heading", [
+    (True, "my-task — 2026-12-23"), (False, "my-task — 2026-12-23"), (True, "2026-12-23 — my-task (batch « x »)")])
+def test_finalize_closure_reads_a_history_that_git_does_not_follow(repo, monkeypatch, ignored, heading):
     root, dirs, ctx = repo
+    released = []
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_release", lambda slug, done=False: released.append((slug, done)) or {"ok": True})
     (root / "crew" / "CLAUDE_BATCH.md").write_text(_BATCH_TXT, encoding="utf-8")
     _git(root, "rm", "-q", "--cached", "crew/CLAUDE_CONTEXT/HISTORIQUE.md")
     if ignored:
@@ -3549,12 +3623,13 @@ def test_finalize_closure_reads_a_history_that_git_does_not_follow(repo, ignored
         _git(root, "add", ".gitignore")
     _git(root, "commit", "-qm", "history is local")
     with open(ctx / "HISTORIQUE.md", "a", encoding="utf-8") as f:
-        f.write("## my-task — 2026-12-23\nWhat: see `other-task`.\n")
+        f.write(f"## {heading}\nWhat: see `other-task`.\n")
     head = _git(root, "rev-parse", "HEAD").stdout
     h.auto_commit_closure({"my-task.md"}, datetime.datetime.now())
     assert _git(root, "rev-parse", "HEAD").stdout == head, "a history kept out of Git means no closure commit"
     assert h.finalize_closure({"my-task.md", "other-task.md"}) == ["my-task"]
     assert "1. ~~`my-task.md`~~" in _batch(root) and "2. `other-task.md`" in _batch(root)
+    assert released == [("my-task.md", True)]
 
 
 def test_closed_slugs_ignores_slug_only_in_diff_header(repo):

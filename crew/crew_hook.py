@@ -37,7 +37,7 @@ keep what a checkpoint cannot know (see precompact).
 Never breaks the turn: any internal error -> silent exit 0 (except the
 deliberate exit(2) block of gate_pretooluse).
 """
-import json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
+import collections, json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
 
 # Windows looks for `git` in the current folder first: never run one that came with the project.
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -320,49 +320,72 @@ def rotate_graphify_snapshots(keep=3):
 
 _HISTORIQUE_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 _HISTORIQUE_HEADER_RE = re.compile(r"^## (?P<rest>.+)$", re.MULTILINE)
-_HISTORIQUE_DATE_RE = re.compile(r"^(?P<title>.+?) — (?P<date>\d{4}-\d{2}-\d{2})(?:\s.*)?$")
+_HISTORIQUE_DATE_RE = re.compile(r"^.+? — (?P<date>\d{4}-\d{2}-\d{2})(?:\s.*)?$")
+# A word that is only a day. `1.10.11` and `2026.1.15` are versions.
+_HEADING_DAY_RE = re.compile(r"\d{4}([-/])\d{1,2}\1\d{1,2}(?:T\S*)?|\d{1,2}([-/.])\d{1,2}\2\d{4}|\d{1,2}/\d{1,2}(?:/\d{2})?")
+# First word, then the times and the notes in parentheses that follow it.
+_HEADING_NOTE_RE = re.compile(r"^(\S+)(?:\s+(?:\([^()]*\)|\d{1,2}(?:h(?:\d{2})?|(?::\d{2}){1,2})[:,]?(?!\S)))+")
+
+
+def heading_slug(rest):
+    """Task named by the history heading `## <rest>`, "" without one: first word that is neither a day nor
+    punctuation. A time or a note in parentheses right after a leading day is not the task.
+    Same function in crew_hook.py and spec_to_task_hook.py, which runs without the engine: edit both."""
+    words = rest.split()
+    if words and _HEADING_DAY_RE.fullmatch(words[0].strip("`*_()[]:,.")):
+        words = _HEADING_NOTE_RE.sub(r"\1", rest.strip()).split()
+    for word in words:
+        slug = word.lstrip("`*()[]:,").rstrip("`*()[]:,.")
+        if any(map(str.isalnum, slug)) and not _HEADING_DAY_RE.fullmatch(slug.strip("_")):
+            return slug.removesuffix(".md")
+    return ""
+
+
+def history_heading(rest):
+    """(slug, date) of the history heading `## <rest>`: `<slug> — YYYY-MM-DD` is the form to write,
+    `YYYY-MM-DD — <slug> (...)` is accepted. `date`: None in any other format or for a day that does not exist."""
+    first = (rest.split() or [""])[0].strip("`*_()[]:,.")
+    later = _HISTORIQUE_DATE_RE.match(rest.strip())
+    date = first if re.fullmatch(r"\d{4}-\d{2}-\d{2}", first) else later and later["date"]
+    try:
+        date = date and datetime.date.fromisoformat(date)
+    except ValueError:
+        date = None
+    return heading_slug(rest), date
+
+
+HistoryEntry = collections.namedtuple("HistoryEntry", "slug date heading body start end")
+
+
+def history_entries(text):
+    """Entries of a history, the only walk through its headings. Those inside an HTML comment are not entries
+    (format example of HISTORY.md): comments are blanked, so `start` and `end` are positions in `text`."""
+    bare = _HISTORIQUE_COMMENT_RE.sub(lambda m: re.sub(r"[^\n]", " ", m[0]), text)
+    heads = list(_HISTORIQUE_HEADER_RE.finditer(bare))
+    for m, end in zip(heads, [*(following.start() for following in heads[1:]), len(bare)]):
+        yield HistoryEntry(*history_heading(m["rest"]), m["rest"].strip(), bare[m.end():end], m.start(), end)
 
 
 def rotate_historique_entries(text, cutoff):
     """Splits HISTORY.md into (text to keep, text to archive, archived
-    slugs): an entry `## <slug> — YYYY-MM-DD` whose date is
-    earlier than `cutoff` (date) goes into the second. Without rotation the
+    slugs, or the heading of an entry without one): an entry whose date
+    (`history_heading`) is earlier than `cutoff` (date) goes into the second. Without rotation the
     file grows endlessly — every future full read (agent,
     skill) gets more expensive in tokens even when following the rule
     'read by slices' (the lifecycle doc § Context efficiency), since
     finding the right slice already assumes knowing where to look. A header
     with no parseable date (malformed entry, e.g. `## verif-fork-throwaway`)
     is NEVER rotated blindly — unable to compare it to the cutoff,
-    it stays in the live file. A header inside an HTML
-    comment block `<!-- ... -->` (e.g. the format example documented in
-    HISTORY.md) is ignored: it is not a real entry."""
-    comment_spans = [m.span() for m in _HISTORIQUE_COMMENT_RE.finditer(text)]
-
-    def _in_comment(pos):
-        return any(start <= pos < end for start, end in comment_spans)
-
-    headers = [m for m in _HISTORIQUE_HEADER_RE.finditer(text) if not _in_comment(m.start())]
-    if not headers:
+    it stays in the live file."""
+    entries = list(history_entries(text))
+    if not entries:
         return text, "", []
-
-    bounds = [m.start() for m in headers] + [len(text)]
-    kept = [text[:headers[0].start()]]  # preamble (file intro) always kept
-    archived = []
-    slugs = []
-    for i, m in enumerate(headers):
-        entry = text[bounds[i]:bounds[i + 1]]
-        dm = _HISTORIQUE_DATE_RE.match(m.group("rest"))
-        entry_date = None
-        if dm:
-            try:
-                entry_date = datetime.date.fromisoformat(dm.group("date"))
-            except ValueError:
-                entry_date = None
-        if entry_date and entry_date < cutoff:
-            archived.append(entry)
-            slugs.append(dm.group("title"))
-        else:
-            kept.append(entry)
+    kept, archived, slugs = [text[:entries[0].start]], [], []  # preamble (file intro) always kept
+    for e in entries:
+        old = e.date and e.date < cutoff
+        (archived if old else kept).append(text[e.start:e.end])
+        if old:
+            slugs.append(e.slug or e.heading)
     return "".join(kept), "".join(archived), slugs
 
 
@@ -2068,16 +2091,13 @@ _PATH_EXTS = {"md", "py", "ts", "tsx", "js", "jsx", "mjs", "json", "yml", "yaml"
 
 
 def _history_slugs(ctx=None):
-    """`<slug>.md` of every `## <slug> — date` heading of the history and its archive (comments skipped,
-    same heading rule as rotate_historique_entries). `ctx`: CLAUDE_CONTEXT of another checkout."""
+    """`<slug>.md` of every entry of the history and its archive.
+    `ctx`: CLAUDE_CONTEXT of another checkout."""
     out = set()
     files = (history_file(), history_archive_file()) if ctx is None else [
         ctx / name for new in ("HISTORY.md", "HISTORY_ARCHIVE.md") for name in (new, LEGACY_NAMES[new])]
     for f in files:
-        for m in _HISTORIQUE_HEADER_RE.finditer(_HISTORIQUE_COMMENT_RE.sub("", _read_task(f))):
-            head = m.group("rest").split()[0].strip("`*")
-            if head:
-                out.add(f"{head.removesuffix('.md')}.md")
+        out.update(f"{e.slug}.md" for e in history_entries(_read_task(f)) if e.slug)
     return out
 
 

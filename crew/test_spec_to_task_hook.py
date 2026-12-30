@@ -2,6 +2,7 @@
 """Tests for spec_to_task_hook.py: a superpowers spec becomes a `📝 draft` task in crew/TODO/,
 never a task in progress. Each test copies the real hook into an isolated temporary project and
 runs it as Claude Code does (PostToolUse JSON on stdin), so ROOT resolution is exercised for real."""
+import inspect
 import json
 import os
 import pathlib
@@ -19,6 +20,7 @@ PLUGIN = REPO / "scripts" / "spec_to_task_hook.py"
 
 sys.path.insert(0, str(HERE))
 import crew_hook as h  # noqa: E402
+import spec_to_task_hook as hook  # noqa: E402
 
 
 @pytest.fixture
@@ -86,7 +88,9 @@ def test_no_duplicate_when_slug_already_closed_in_history(proj, history_name):
     assert not (proj / "crew" / "TODO" / "foo-bar.md").exists()
 
 
-@pytest.mark.parametrize("heading", ["## **foo-bar** — 2026-10-01", "##  foo-bar — 2026-10-01", "## `foo-bar.md` — x"])
+@pytest.mark.parametrize("heading", [
+    "## **foo-bar** — 2026-10-01", "##  foo-bar — 2026-10-01", "## `foo-bar.md` — x", "## 2026-10-01 — foo-bar (batch « x »)",
+    "##  \n## foo-bar"])
 def test_history_heading_rule_matches_the_engine(proj, monkeypatch, heading):
     """Same text, same verdict: the hook dedupes exactly the slugs the engine reads as closed."""
     ctx = proj / "crew" / "CLAUDE_CONTEXT"
@@ -94,6 +98,12 @@ def test_history_heading_rule_matches_the_engine(proj, monkeypatch, heading):
     monkeypatch.setattr(h, "CTX", ctx)
     assert "foo-bar.md" in h._history_slugs()
     assert _run(proj) is None
+
+
+def test_the_copy_of_the_heading_rule_is_the_one_of_the_engine():
+    """This hook runs without crew_hook.py, so it keeps a copy: never edit one alone."""
+    assert inspect.getsource(hook.heading_slug) == inspect.getsource(h.heading_slug)
+    assert (hook._HEADING_DAY_RE, hook._HEADING_NOTE_RE) == (h._HEADING_DAY_RE, h._HEADING_NOTE_RE)
 
 
 def test_non_utf8_history_does_not_crash_the_hook(proj):
@@ -104,7 +114,7 @@ def test_non_utf8_history_does_not_crash_the_hook(proj):
 
 def test_history_mention_in_a_comment_or_other_slug_does_not_dedupe(proj):
     (proj / "crew" / "CLAUDE_CONTEXT" / "HISTORY.md").write_text(
-        "# History\n\n<!--\n## foo-bar — 2026-10-01\n-->\n## foo-bar-v2 — 2026-10-02\n", encoding="utf-8")
+        "# History\n\n<!--\n## foo-bar — 2026-10-01\n-->\n## foo-bar-v2 — 2026-10-02\n## 2026-10-03 — other foo-bar\n", encoding="utf-8")
     _run(proj)
     assert (proj / "crew" / "TODO" / "foo-bar.md").exists()
 

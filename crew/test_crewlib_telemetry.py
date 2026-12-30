@@ -563,6 +563,12 @@ def test_every_persona_has_its_name_in_a_snapshot():
     assert personas and personas <= telemetry._KNOWN_AGENTS
 
 
+def test_a_history_is_read_in_both_orders(project):
+    (project.root / "crew" / "CLAUDE_CONTEXT" / "HISTORY.md").write_text(
+        "# H\n## 2026-01-03\na day without a task\n## 2026-01-02 — b (batch « x »)\nReview: b\n## a — 2026-01-01\nReview: a\n## c — 01/01\nno year\n", encoding="utf-8")
+    assert telemetry.history(project.root) == [("b", "2026-01-02", "\nReview: b\n"), ("a", "2026-01-01", "\nReview: a\n")]
+
+
 def test_a_history_without_closure_in_the_period_is_a_zero(project, tmp_path):
     project.write("s1.jsonl", [project.answer("m1", 0)])
     (project.root / "crew" / "CLAUDE_CONTEXT" / "HISTORY.md").write_text("# H\n## a — 2020-01-01\n", encoding="utf-8")

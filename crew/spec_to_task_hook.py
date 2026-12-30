@@ -45,16 +45,35 @@ def _ctx_file(canonical):
     return old if (old.exists() and not new.exists()) else new
 
 
+# A word that is only a day. `1.10.11` and `2026.1.15` are versions.
+_HEADING_DAY_RE = re.compile(r"\d{4}([-/])\d{1,2}\1\d{1,2}(?:T\S*)?|\d{1,2}([-/.])\d{1,2}\2\d{4}|\d{1,2}/\d{1,2}(?:/\d{2})?")
+# First word, then the times and the notes in parentheses that follow it.
+_HEADING_NOTE_RE = re.compile(r"^(\S+)(?:\s+(?:\([^()]*\)|\d{1,2}(?:h(?:\d{2})?|(?::\d{2}){1,2})[:,]?(?!\S)))+")
+
+
+def heading_slug(rest):
+    """Task named by the history heading `## <rest>`, "" without one: first word that is neither a day nor
+    punctuation. A time or a note in parentheses right after a leading day is not the task.
+    Same function in crew_hook.py and spec_to_task_hook.py, which runs without the engine: edit both."""
+    words = rest.split()
+    if words and _HEADING_DAY_RE.fullmatch(words[0].strip("`*_()[]:,.")):
+        words = _HEADING_NOTE_RE.sub(r"\1", rest.strip()).split()
+    for word in words:
+        slug = word.lstrip("`*()[]:,").rstrip("`*()[]:,.")
+        if any(map(str.isalnum, slug)) and not _HEADING_DAY_RE.fullmatch(slug.strip("_")):
+            return slug.removesuffix(".md")
+    return ""
+
+
 def _closed_in_history(slug):
-    """True if a `## <slug> — date` heading (outside HTML comments) exists in the history or its archive.
-    Same heading rule as crew_hook._history_slugs: first word of the heading, `*`/backticks stripped."""
+    """True if a heading of the history or its archive (outside HTML comments) names this task."""
     for canonical in LEGACY_NAMES:
         try:
             text = _ctx_file(canonical).read_text(encoding="utf-8-sig", errors="replace")
         except OSError:
             continue
         for m in re.finditer(r"^## (.+)$", re.sub(r"<!--.*?-->", "", text, flags=re.DOTALL), re.MULTILINE):
-            if m.group(1).split()[0].strip("`*").removesuffix(".md") == slug:
+            if heading_slug(m.group(1)) == slug:
                 return True
     return False
 

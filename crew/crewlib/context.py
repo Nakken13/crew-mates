@@ -464,11 +464,9 @@ def _history(root, canonical):
     path = config._find(f"CLAUDE_CONTEXT/{canonical}", f"CLAUDE_CONTEXT/{hook.LEGACY_NAMES[canonical]}")
     if path is None:
         return None
-    text = hook._HISTORIQUE_COMMENT_RE.sub(lambda m: "\n" * m[0].count("\n"), hook._read_task(path))
-    heads = [m for m in hook._HISTORIQUE_HEADER_RE.finditer(text) if m["rest"].strip()]
-    ends = [m.start() for m in heads[1:]] + [len(text)]
-    entries = [(m["rest"].split()[0].strip("`*").removesuffix(".md"), text.count("\n", 0, m.start()) + 1,
-                text[m.end():end]) for m, end in zip(heads, ends)]
+    text = hook._read_task(path)
+    # Without a task, the whole heading: a day named in a task must not match it
+    entries = [(e.slug or f"## {e.heading}", text.count("\n", 0, e.start) + 1, e.body) for e in hook.history_entries(text) if e.heading]
     shown = path.relative_to(root) if path.is_relative_to(root) else path  # a worktree may not have it
     return History(shown.as_posix(), entries)
 

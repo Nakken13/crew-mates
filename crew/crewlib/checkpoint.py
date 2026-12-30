@@ -488,13 +488,9 @@ def _closing_dates():
     """{task: date of its last history entry}."""
     hook, dates = crewlib._hook(), {}
     for path in (hook.history_file(), hook.history_archive_file()):
-        text = hook._HISTORIQUE_COMMENT_RE.sub("", hook._read_task(path))
-        for header in hook._HISTORIQUE_HEADER_RE.finditer(text):
-            entry = hook._HISTORIQUE_DATE_RE.match(header["rest"].strip())
-            with contextlib.suppress(ValueError):
-                if entry:
-                    slug = entry["title"].split()[0].strip("`*").removesuffix(".md")
-                    dates[slug] = max(dates.get(slug, datetime.date.min), datetime.date.fromisoformat(entry["date"]))
+        for e in hook.history_entries(hook._read_task(path)):
+            if e.slug and e.date:
+                dates[e.slug] = max(dates.get(e.slug, e.date), e.date)
     return dates
 
 

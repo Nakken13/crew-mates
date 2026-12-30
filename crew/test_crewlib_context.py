@@ -332,6 +332,15 @@ def test_closed_task_gives_its_commits_and_paths(task):
     assert "app.py | named in the history of old-one" in text
 
 
+def test_a_date_first_history_names_the_closed_task(task):
+    _write(task, "crew/CLAUDE_CONTEXT/HISTORY.md",
+           "# History\n\n## 2026-01-02 \u2014 old-one (batch x)\nFiles `app.py`.\n\n## 2026-01-01\nFiles `lib/other.py`.\n".encode())
+    _write(task, "crew/TODO/my-task.md", b"Follows old-one, written on 2026-01-01.\n")
+    text = _run("my-task")[1]["text"]
+    assert "app.py | named in the history of old-one" in text
+    assert "named in the history of 2026" not in text, "a day is not a closed task"
+
+
 def test_several_closed_tasks_cost_no_more_git_commands(task, monkeypatch):
     first, second = _git(task, "rev-list", "HEAD").split()
     _write(task, "lib/last.py", b"")
