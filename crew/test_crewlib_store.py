@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests for crewlib/gitstate.py and crewlib/store.py: real Git repositories, real
 databases and real processes, in paths with a space and an accent."""
+import itertools
 import json
 import os
 import pathlib
@@ -485,6 +486,48 @@ def test_a_live_session_follows_a_replaced_database(project):
         assert _add(live, (3, "again"))
     with store.open(usage) as st:
         assert _who(st) == ["other", "live", "again"]
+
+
+@posix_only
+def test_a_database_set_aside_while_another_process_opens_it(project, monkeypatch):
+    """SQLite creates the `-wal` with the mode of crew.db, which it looks up by name: an I/O error if the
+    file was renamed since the connection."""
+    _seed()
+    real, met = store._versions, []
+
+    def versions(db):
+        if not _aside(project):
+            store._set_aside(project / "crew.db")
+        try:
+            return real(db)
+        except sqlite3.OperationalError as exc:
+            met.append(exc.sqlite_errorname)
+            raise
+    monkeypatch.setattr(store, "_versions", versions)
+    with store.open(usage) as st:
+        assert met == ["SQLITE_IOERR_FSTAT"]  # the real error: without it, this test proves nothing
+        assert st.ok, st.reason
+        assert _add(st, (2, "new")) and _who(st) == ["new"]
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+def test_an_io_error_that_lasts_is_reported_in_time(project, monkeypatch, replaced):
+    _seed()
+    calls = []
+
+    def versions(db):
+        calls.append(db)
+        exc = sqlite3.OperationalError("disk I/O error")
+        exc.sqlite_errorcode = sqlite3.SQLITE_IOERR_READ
+        raise exc
+    monkeypatch.setattr(store, "_versions", versions)
+    if replaced:  # another file at each look
+        monkeypatch.setattr(store, "_inode", lambda path, ids=itertools.count(1): next(ids))
+    start = time.monotonic()
+    with store.open(usage, timeout=0.3) as st:
+        assert time.monotonic() - start < 2
+        assert not st.ok and st.reason == "local store unavailable: disk I/O error"
+    assert len(calls) > 1 if replaced else len(calls) == 1
 
 
 @posix_only

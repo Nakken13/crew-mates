@@ -241,21 +241,26 @@ class Store:
 
     def _load(self, corrupt=None):
         """Connect and return `ready`, `outdated` or `corrupt` (then closed)."""
+        deadline = time.monotonic() + self._timeout
         while True:
             self.close()
             before = _inode(self.path)
             if corrupt is not None and before == corrupt:
                 return "corrupt"
             self._db = _connect(self.path, self._timeout)
+            self._opened = before or _inode(self.path)
             try:
                 state = self._schema_state()
             except sqlite3.DatabaseError as exc:
-                if _code(exc) not in _CORRUPT:
+                if _code(exc) in _CORRUPT:
+                    self.close()
+                    return "corrupt"
+                # Set aside by another process since the connection: SQLite no longer finds the file by its
+                # name when it creates the `-wal`, and reports an I/O error. Open what is there now.
+                if _inode(self.path) == self._opened or time.monotonic() >= deadline:
                     raise
-                self.close()
-                return "corrupt"
-            self._opened = _inode(self.path)
-            if before in (None, self._opened):  # else replaced while it was being opened
+                continue
+            if _inode(self.path) == self._opened:  # else replaced while it was being opened
                 return state
 
     def _schema_state(self):
