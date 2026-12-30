@@ -1156,7 +1156,7 @@ export interface PluginReportRequest {
 }
 
 /** What a script printed, when it is a JSON object. */
-function parseReportOutput(stdout: unknown): { report?: unknown; error?: unknown } | null {
+function parseScriptOutput(stdout: unknown): Record<string, unknown> | null {
   try {
     const parsed = JSON.parse(String(stdout));
     return parsed && typeof parsed === 'object' ? parsed : null;
@@ -1165,15 +1165,18 @@ function parseReportOutput(stdout: unknown): { report?: unknown; error?: unknown
   }
 }
 
+const unavailableNotice = (label: string, reason: string) =>
+  `${label} unavailable (${reason.replace(/\s+/g, ' ').trim().slice(0, 200)})`;
+
 /**
- * The `report` text of a script shipped with the plugin (never one found in the open repo), run with the first
- * Python that works; a one-line failure notice otherwise, never a throw.
+ * The JSON object printed by a script shipped with the plugin (never one found in the open repo), run with the
+ * first Python that works; a one-line failure notice otherwise, never a throw.
  */
-export async function runPluginReport(
+export async function runPluginScript(
   $: ModApi,
   { label, script, args, project, timeoutMs, env, onTimeout }: PluginReportRequest,
-): Promise<string> {
-  const unavailable = (reason: string) => `${label} unavailable (${reason.replace(/\s+/g, ' ').trim().slice(0, 200)})`;
+): Promise<Record<string, unknown> | string> {
+  const unavailable = (reason: string) => unavailableNotice(label, reason);
   const pluginRoot = ($ as any).plugin.root; // a string; spelled plainly (the validator refuses optional access on `$`)
   if (typeof pluginRoot !== 'string' || !pluginRoot) return unavailable('no plugin runtime');
   if (!project) return unavailable('no project root');
@@ -1189,7 +1192,7 @@ export async function runPluginReport(
         env: { ...env, CLAUDE_PROJECT_DIR: project },
         timeoutMs: Math.min(timeoutMs, left()),
       });
-      const output = parseReportOutput(r?.stdout);
+      const output = parseScriptOutput(r?.stdout);
       if (r?.exitCode !== 0) {
         if (typeof output?.error === 'string' && output.error) {
           scriptError ??= output.error;
@@ -1201,8 +1204,7 @@ export async function runPluginReport(
         }
       } else {
         // The script has answered: another interpreter would get the same, so bad output is final.
-        if (!output) return unavailable('bad json');
-        return typeof output.report === 'string' && output.report ? output.report : unavailable('no report');
+        return output ?? unavailable('bad json');
       }
     } catch (err) {
       last = `${py}: ${(err as Error)?.message ?? err}`;
@@ -1212,4 +1214,11 @@ export async function runPluginReport(
     if (left() <= 100) return onTimeout?.(argv) ?? unavailable(`no answer after ${timeoutMs / 1000} s`);
   }
   return unavailable(scriptError ?? last);
+}
+
+/** The `report` text of such a script, or the failure notice. */
+export async function runPluginReport($: ModApi, request: PluginReportRequest): Promise<string> {
+  const output = await runPluginScript($, request);
+  if (typeof output === 'string') return output;
+  return typeof output.report === 'string' && output.report ? output.report : unavailableNotice(request.label, 'no report');
 }

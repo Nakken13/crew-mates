@@ -1368,6 +1368,25 @@ describe('/crew-count mod command (0-token, same report as the crew-count skill)
     expect(h.registeredCommands).toEqual(expect.arrayContaining(['crew-count', 'crew-status']));
     await h.emit('session.end', { sessionId: 'sess-cnt-1' });
   });
+
+  test('the project of the session is still known after a turn', async () => {
+    const h = createHarness();
+    (h.api.env as { get: unknown }).get = async () => undefined; // as in the real host: no raw CLAUDE_PROJECT_DIR
+    const projects: string[] = [];
+    Object.assign(h.api, {
+      plugin: { root: 'plug' },
+      process: {
+        run: async (_argv: string[], init: any) => (projects.push(init.env.CLAUDE_PROJECT_DIR), { exitCode: 0, stdout: JSON.stringify({ report: 'ok' }) }),
+      },
+    });
+    const count = () => h.emit('command.run', { command: 'crew-count', args: '' }, 'command=crew-count');
+    await h.emit('session.start', { sessionId: 'sess-cnt-2', cwd: '/repo' });
+    await count();
+    await h.emit('turn.complete', {});
+    expect(await count()).toEqual({ text: 'ok' });
+    expect([projects[0], projects.at(-1)]).toEqual(['/repo', '/repo']);
+    await h.emit('session.end', { sessionId: 'sess-cnt-2' });
+  });
 });
 
 describe('task metrics: one record per run, active time, subagent turns', () => {

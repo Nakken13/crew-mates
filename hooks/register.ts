@@ -9,6 +9,8 @@
  *   Claude Code's static validator (`claude plugin validate`).
  * - Golden rules: 0 LLM calls (`$.model.*` / `$.prompt.*` / `prompt.compose` forbidden),
  *   0 external npm dependencies, 0 `node:*` imports.
+ * - One exception, `mods/crew-auto.ts`: once the user has typed `/crew-auto`, it runs `/clear` and `/crew-start`
+ *   (`$.command.run`), so the model works. It reads the prompt box (`$.prompt.read`) but never submits a prompt.
  */
 
 import {
@@ -66,6 +68,14 @@ import {
 } from './mods/usage-band.ts';
 
 import { registerCrewCountBand } from './mods/crew-count-band.ts';
+import {
+  CREW_AUTO_ARGS,
+  CREW_AUTO_COMMAND,
+  crewAutoState,
+  crewAutoTurnEnd,
+  crewAutoTurnStart,
+  registerCrewAuto,
+} from './mods/crew-auto.ts';
 import { CREW_COUNT_COMMAND, CREW_STATUS_COMMAND, registerCrewCountCommand } from './mods/crew-count-command.ts';
 import { CREW_EFFICIENCY_COMMAND, EFFICIENCY_ARGS, registerCrewEfficiencyCommand } from './mods/crew-efficiency.ts';
 import { CREW_VERSION_COMMAND, registerCrewVersionCommand } from './mods/crew-version.ts';
@@ -83,15 +93,14 @@ interface ModBusBuckets {
 
 // $.env.get is asynchronous in the engine; the mods read env synchronously: resolve it once.
 const envCache: Record<string, string | undefined> = {};
+/** Folder of the session, given by `session.start` only; the variable is often unset, it is then the project. */
+let sessionCwd: string | undefined;
 
-async function refreshEnvCache(
-  $: { env: { get: (name: string) => unknown } },
-  cwd?: string,
-): Promise<void> {
+async function refreshEnvCache($: { env: { get: (name: string) => unknown } }): Promise<void> {
   const str = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
   envCache.CLAUDE_PROJECT_DIR = await Promise.resolve($.env.get('CLAUDE_PROJECT_DIR')).then(str, () => undefined);
   envCache.CLAUDE_CACHE_TTL = await Promise.resolve($.env.get('CLAUDE_CACHE_TTL')).then(str, () => undefined);
-  if (!envCache.CLAUDE_PROJECT_DIR && cwd) envCache.CLAUDE_PROJECT_DIR = cwd;
+  envCache.CLAUDE_PROJECT_DIR ??= sessionCwd;
 }
 
 function createModBus(): { buckets: ModBusBuckets; registrar: ModRegistrar } {
@@ -239,9 +248,11 @@ export function register(on: ModRegistrar): void {
   registerCrewVersionCommand(on);
   registerCrewCountCommand(on, () => envCache.CLAUDE_PROJECT_DIR);
   registerCrewEfficiencyCommand(on, () => envCache.CLAUDE_PROJECT_DIR);
+  registerCrewAuto(on, registrar, () => envCache.CLAUDE_PROJECT_DIR);
 
   on('session.start', async ($, e, next) => {
-    await refreshEnvCache($, (e as { cwd?: string }).cwd);
+    sessionCwd = (e as { cwd?: string }).cwd || undefined;
+    await refreshEnvCache($);
     const preRegistered = new Set([
       'crew-ui',
       'crew-turns',
@@ -306,6 +317,13 @@ export function register(on: ModRegistrar): void {
         argumentHint: EFFICIENCY_ARGS,
       })
       .catch(() => undefined);
+    await $.command
+      .register({
+        name: CREW_AUTO_COMMAND,
+        description: 'Chain the crew tasks: /clear then /crew-start each time one is closed (the model works on its own)',
+        argumentHint: CREW_AUTO_ARGS,
+      })
+      .catch(() => undefined);
 
     // Bands are active by default; panes are opened here (equivalent of `/crew-ui all`).
     for (const paneId of Object.keys(PANE_META) as CrewPaneId[]) {
@@ -348,6 +366,7 @@ export function register(on: ModRegistrar): void {
   });
 
   on('turn.start', async ($, e, next) => {
+    crewAutoTurnStart(e);
     const api: ModApi = {
       ui: {
         resolve: (ev) => $.ui.resolve(ev),
@@ -396,6 +415,7 @@ export function register(on: ModRegistrar): void {
   });
 
   on('turn.complete', async ($, e, next) => {
+    const { generation } = crewAutoState;
     await refreshEnvCache($);
     const api: ModApi = {
       ui: {
@@ -430,7 +450,9 @@ export function register(on: ModRegistrar): void {
         // session.usage unavailable: keep the event as is (weather at 0 %)
       }
     }
-    return composeMiddlewareChain(buckets.turnComplete, api, enriched, next);
+    const completed = await composeMiddlewareChain(buckets.turnComplete, api, enriched, next);
+    crewAutoTurnEnd($, e, envCache.CLAUDE_PROJECT_DIR || '', generation);
+    return completed;
   });
 
   on('session.end', async ($, e, next) => {
