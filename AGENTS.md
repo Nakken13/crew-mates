@@ -4,7 +4,7 @@ Guide for any agent (Claude Code or other) working on this repository.
 
 ## Stack
 
-- Python 3.11+ standard library for the engine (`crew/crew_hook.py`, `crew/crew_update.py`, `crew/spec_to_task_hook.py`); FastAPI/uvicorn only for the optional dashboard (`scripts/dashboard/`).
+- Python 3.11+ standard library for the engine (`crew/crew_hook.py`, `crew/crew_update.py`, `crew/spec_to_task_hook.py`, `crew/crew_tools.py` and its modules in `crew/crewlib/`); FastAPI/uvicorn only for the optional dashboard (`scripts/dashboard/`).
 - TypeScript Zero-Token mods for Claude Code (`hooks/register.ts`, `hooks/mods/*.ts`), no build step.
 - Markdown skills (`skills/`, `.claude/skills/`) and personas (`agents/`, `.claude/agents/`).
 
@@ -13,12 +13,15 @@ Guide for any agent (Claude Code or other) working on this repository.
 ```text
 .claude-plugin/     plugin.json + marketplace.json (version lives in plugin.json only)
 crew/               dogfood engine + tests (SOURCE OF TRUTH for the engine)
-scripts/            packaged engine copy (GENERATED), dashboard, dev tools
+  crew_hook.py      hooks, locks, start and closure: the only hot path
+  crew_tools.py     CLI of crewlib/: `crew_tools.py <module> [args]`, JSON output
+  crewlib/          one module per concern (store, telemetry, risk, checkpoint, knowledge...)
+scripts/            packaged engine copy (GENERATED), dashboard, dev tools (dev/, benchmark in dev/bench/)
 .claude/skills|agents/  dogfood skills/personas (SOURCE OF TRUTH)
 skills/ agents/     packaged copies (GENERATED, except skills/crew-init which is plugin-native)
 hooks/              hooks.json + TypeScript mods and their tests
 template/           files copied into a user's project by /crew-init
-docs/               design notes
+docs/               design notes; docs/v2/ holds the decisions and the measured results
 ```
 
 ## Verified commands
@@ -28,6 +31,7 @@ python -m pip install pytest -r scripts/dashboard/requirements.txt -r scripts/da
 python -m pytest crew scripts -q
 python scripts/dev/verify_plugin_package.py
 python scripts/dev/sync_engine.py          # regenerate packaged copies; --check to only report drift
+python scripts/dev/bench/run.py --compare docs/v2/baseline/bench.json   # offline benchmark, no model call
 claude plugin validate .
 ```
 
@@ -35,7 +39,8 @@ Mod tests need bun and an import swap (`claude-code/testing` → `bun:test`); se
 
 ## Code rules
 
-- **Never edit a generated mirror** (`scripts/crew_hook.py`, `scripts/crew_update.py`, `skills/*` except `crew-init`, `agents/*`): edit the source, then run `sync_engine.py`.
+- **Never edit a generated mirror** (`scripts/crew_*.py`, `scripts/spec_to_task_hook.py`, `scripts/crewlib/`, `skills/*` except `crew-init`, `agents/*`): edit the source, then run `sync_engine.py`.
+- New engine code goes to a module of `crew/crewlib/`, not to `crew_hook.py`; how to add one: `CONTRIBUTING.md`. The engine must keep working without the package.
 - Every `subprocess` call in the engine pins stdin/stdout/stderr (a test enforces it).
 - On-disk names (`HISTORY.md`, `TASK_CHANGELOG.md`, `LIFECYCLE.md`, `## Unsorted`, `Level:`, `Zone :`, ...) are a data format: English is canonical, the former French names (`HISTORIQUE.md`, `CHANGELOG_TACHES.md`, `CYCLE_DE_VIE.md`, `## À classer`, `Niveau :`) must keep being read. Add an alias, never a replacement; `crew/crew_hook.py` `LEGACY_NAMES` and `crew/crew_update.py` `RENAMES` are the tables.
 - Test first; user-visible change → entry under `## [Unreleased]` in `CHANGELOG.md`.

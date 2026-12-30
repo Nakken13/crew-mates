@@ -19,11 +19,15 @@ rather than a hosted board.
 - Batching with disjoint zones, per-batch `git worktree`, and a `PreToolUse` hook that blocks edits into a zone locked by another session.
 - Opt-in team mode (`/crew-collab`): remote claims over the `refs/crew/claims` git ref.
 - Adaptive test policy (`crew/CLAUDE_CONTEXT/TESTS_POLICY.md`).
-- `/crew-*` skills, 7 specialist personas, 10 zero-token TypeScript mods, optional local dashboard.
+- `/crew-*` skills, 7 specialist personas, 12 zero-token TypeScript mods, optional local dashboard.
+- Handover between sessions: task checkpoints, and findings checked against the code (`crew/KNOWLEDGE/`).
+- Review depth and required proofs set by the risk of the change (R0 to R4).
+- Local usage measurements per task (`/crew-efficiency`), which can be turned off.
 
 ## Out of scope (explicitly)
 
 - A hosted board, accounts, or any service to run: the project is local-first and files-only.
-- Telemetry or network calls (the only network use is the opt-in claims ref pushed to *your* remote).
+- Sending anything anywhere. Usage is measured locally and stays on the machine (`SECURITY.md`); the only network use is the opt-in claims ref pushed to *your* remote.
+- Switching the session's model, or converting tokens into quota or money.
 - Preventing code merge conflicts between developers: claims prevent duplicate *work*, not conflicting *edits*.
 - Changing the on-disk task format casually: existing projects must keep working across updates.

@@ -37,6 +37,48 @@ copy the plugin ships (`scripts/`, `skills/`, `agents/`). **Edit the dogfood cop
 only**, then run `python scripts/dev/sync_engine.py`. `--check` exits 1 on drift,
 and `python scripts/dev/verify_plugin_package.py` fails on it too.
 
+## Add an engine module
+
+One file per concern in `crew/crewlib/`, standard library only. A module with a
+`cli(argv)` function that returns a dict becomes a command, with nothing to register:
+
+```python
+# crew/crewlib/hello.py
+"""Say hello.
+
+Command: `hello [name]`.
+"""
+
+
+def cli(argv):
+    return {"ok": True, "report": f"Hello {argv[0] if argv else 'you'}"}
+```
+
+```bash
+python crew/crew_tools.py hello crew   # {"ok": true, "report": "Hello crew"}
+```
+
+Then write its tests in `crew/test_crewlib_<name>.py` and run `sync_engine.py`; the
+package checks and `/crew-update` find the module on their own. Rules:
+
+- `{"ok": false, "error": "..."}` gives exit code 1. An optional feature that cannot
+  work says so with a reason; it never blocks a start or a closure.
+- Data goes through `crewlib/store.py`: declare your tables and their retention
+  there. Store counts, names and hashes, never the text of a prompt, a command or
+  an output, and update the table in [`SECURITY.md`](./SECURITY.md).
+- `crew_hook.py` imports a module only when it needs it, and must work without it.
+
+## Benchmark
+
+```bash
+python scripts/dev/bench/run.py --compare docs/v2/baseline/bench.json
+```
+
+Offline: no model call, no network. It exits 1 when a result gets worse, or when a
+size or a time grows by more than 10% (times are only compared on the same kind of
+machine). CI does not run it: run it when you change `crewlib`. To add a scorer, see
+[`scripts/dev/bench/README.md`](./scripts/dev/bench/README.md).
+
 ## Versioning the scaffold
 
 The scaffold's version lives in the `version` field of

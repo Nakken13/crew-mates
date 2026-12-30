@@ -15,7 +15,7 @@ Tasks live as Markdown files, every new session knows what is in progress, and a
 [![Zero-Token Mods: 12](https://img.shields.io/badge/zero--token%20mods-12-00C4B4.svg)](#-zero-token-mods)
 [![Built for Claude Code](https://img.shields.io/badge/built%20for-Claude%20Code-5A45FF.svg)](https://github.com/anthropics/claude-code)
 
-**[Quick start](#-quick-start)** · **[How it works](#-how-it-works)** · **[Specialist agents](#-a-crew-of-specialists)** · **[Commands](#-commands)** · **[Zero-Token Mods](#-zero-token-mods)** · **[Team mode](#-optional-several-devs-on-one-repo)** · **[Troubleshooting](#-troubleshooting)** · **[FAQ](#-faq)**
+**[Quick start](#-quick-start)** · **[How it works](#-how-it-works)** · **[Specialist agents](#-a-crew-of-specialists)** · **[Commands](#-commands)** · **[What it saves](#-what-crew-mates-saves-and-how-to-check-it)** · **[Zero-Token Mods](#-zero-token-mods)** · **[Team mode](#-optional-several-devs-on-one-repo)** · **[Troubleshooting](#-troubleshooting)** · **[FAQ](#-faq)**
 
 </div>
 
@@ -191,7 +191,7 @@ Plenty of scaffolds give you a prompt template and a folder layout. crew-mates t
 
 <br>
 
-- The `PreToolUse` hook only spawns Python when it can matter: a shell pre-filter skips it unless `crew/CLAUDE_CONTEXT/.gate_armed` exists (present only while 2 or more sessions hold locks) or the `Bash` call is a claim. Solo sessions pay about 40 ms instead of 270 ms per `Edit`/`Write`. `CREW_HOOK_PROFILE=minimal` disables the gate.
+- The `PreToolUse` hook only spawns Python when it can matter: a shell pre-filter skips it unless `crew/CLAUDE_CONTEXT/.gate_armed` exists (present only while 2 or more sessions hold locks) or the `Bash` call is a claim. Solo sessions pay about 24 ms instead of 159 ms per `Edit` (medians of 20 runs on Windows 11, [results](./docs/v2/e2e-results.md#3-figures)). `CREW_HOOK_PROFILE=minimal` disables the gate.
 - A `SessionStart` hook (`startup|resume|clear|compact`) injects a read-only digest of up to 2000 characters: active and paused tasks with `n/m` checkboxes, active batches, other sessions' locks and the last 3 `HISTORY.md` entries. `CREW_SESSION_DIGEST=off` disables it.
 - A `Stop` hook regenerates `INDEX.md` / `BATCH_LOCKS.md` and re-checks zone overlaps every turn, as a retroactive fallback.
 
@@ -256,6 +256,7 @@ These are handled in-process by the mods, so they cost nothing and answer immedi
 | Command | What it shows |
 |---|---|
 | `/crew-ui` | Overview of all 12 mods and their ON/OFF state. |
+| `/crew-efficiency [task [NAME]\|week\|all]` | What each task used, next to its quality ([details](#-what-crew-mates-saves-and-how-to-check-it)). |
 | `/crew-ui all [on\|off]` | Opens or closes every pane and status band at once. |
 | `/crew-ui radar [on\|off]` | Global counter: sessions online, current tasks, todo. |
 | `/crew-ui progress [on\|off]` | Task, batch and ETA progress bars. |
@@ -279,6 +280,90 @@ Type `/crew-auto` once: each time a task is closed and merged, it waits 5 s, the
 ### Specialist agents
 
 See [A crew of specialists](#-a-crew-of-specialists) for the 7 agents and how to run them in parallel.
+
+<br>
+
+## 📏 What crew-mates saves, and how to check it
+
+A session sends its whole context again with every request, so long sessions, and sessions that rediscover what the last one knew, cost more. Four parts work on that, all on your machine. With a [manual clone](#-quick-start), nothing is saved before a compaction and `/crew-efficiency` does not exist: ask Claude to save checkpoints, and run `python crew/crew_tools.py efficiency`.
+
+| Part | What it does | What you do |
+|---|---|---|
+| **Checkpoints** | Before a compaction, saves the ticked and remaining actions, the list of changed files, and the notes Claude had already saved: decisions, failed approaches, next step. `/crew-start` hands it to the next session, marked `fresh`, or `stale` when the code moved since. | Before a `/clear` in the middle of a task, ask Claude to save a checkpoint with its notes. |
+| **Knowledge** | One Markdown file per finding in `crew/KNOWLEDGE/` (root cause, rule, failed approach…), with the version of the files it comes from. At most 3 are offered when a task starts; one whose files changed is marked `stale`. | Review the files like any others: they are in Git. |
+| **Risk levels** | Each change gets a level, R0 to R4, that sets how deep the review at closure goes (table below). | Nothing. A `Risk: R3` line in a task raises its level; nothing lowers it. |
+| **`/crew-efficiency`** | Tokens, context size, active time and reviews of each task, next to its quality, then at most three things worth doing. No model call. | Type it when you want to check. |
+
+| Risk | Typical change | Review |
+|---|---|---|
+| R0, R1 | Documentation; small and isolated code | quick |
+| R2 | Normal feature | standard |
+| R3 | Permissions, tokens, locks, price rounding, your own `Risky zones:`; any large change | standard, on your session's model; deep for a large change |
+| R4 | Sensitive paths (auth, payments, migrations…), destructive SQL | deep |
+
+A task with a `Profile:` line (`backend`, `docs`…) also gets criteria to prove, more of them as the risk goes up. A failed one stops the closure at any level; at R4, one that is not proved stops it too. Only you can decide to close anyway, and your reason goes into the history.
+
+**No token saving is proved yet**, so none is announced here. A comparison needs at least 8 closed tasks on each side, on the same model; the last results have 17 tasks after the change and none before ([results and samples](./docs/v2/e2e-results.md#3-figures)).
+
+### One task, from start to closure
+
+The answers below come from a real run on a throwaway project, shortened. Claude reads them; you see its summary.
+
+**1. `/crew-start`** takes `retry-card-charges`, opens `../shop-batch-payments`, and estimates the risk from the zone:
+
+```json
+{"action": "start", "branch": "crew/batch-payments",
+ "route": {"risk": "R4", "model": "inherit", "effort": "high", "why": ["…", "sensitive path: backend/payments/"]}}
+```
+
+**2. The session stops half way**, after a checkpoint. The next `/crew-start` gets it back:
+
+```json
+{"freshness": "fresh", "next_action": ["Test the third failure"],
+ "remaining": ["Retry with backoff", "Test it"],
+ "failed_approaches": ["Retrying a refused card: the bank blocks it"],
+ "files": ["backend/payments/retry.py"]}
+```
+
+Had the file changed in between, it would say `"freshness": "stale", "reason": "files changed since"`, and Claude would read the code first.
+
+**3. `/crew-close-task`** finds 14 changed lines, yet asks for a deep review, because they handle payments. The task has `Profile: backend`, so at R4, 9 criteria need a proof:
+
+```json
+{"risk": "R4", "size": "deep", "code_lines": 14,
+ "evidence": {"missing": ["tests-pass", "input-errors", "…", "failure", "rollback"], "blocking": true}}
+```
+
+Each one is proved by a line under `## Evidence` in the task, such as ``- tests-pass: PASS — `python -m pytest`, 12 passed``. `blocking` then becomes `false`.
+
+**4. What was learned stays**, in `crew/KNOWLEDGE/2026-12-30-do-not-retry-a-refused-card-38720b88.md`, for the next task on these files.
+
+**5. `/crew-efficiency`** shows what it took. Two tasks of this repository, on 2026-12-30:
+
+```text
+Efficiency · last 7 days, 9 tasks, 10 sessions
+
+Task                  Model        Req   Ctx Input Output CacheR CacheW Active Agt Rev Tools Valid  1st Reop Regr
+fix-start-without-git opus-5-6      51  178k   108    74k   5.1M   216k   ≈37m   3   3  231k early  ~no    0    0
+fix-guard-without-cr… opus-5-6      55  123k   124    46k   5.4M   182k   ≈17m   2   2  226k early  ~no    0    0
+…
+Worth doing (+1 in the JSON output):
+1. sessions above 150k tokens: 7 of 10 (81% of all input, 334 requests) [measured]
+   → Use /clear or a new session between two tasks.
+```
+
+`~` is a rule of thumb, `≈` an estimate, `-` unavailable, the rest is measured. `early` means closed less than 14 days ago: too soon to call it validated. `/crew-efficiency` also takes `week`, `all` or `task <name>`.
+
+### Limits
+
+- **Your session's model is never switched.** The prompt cache belongs to one model, so a switch would send the whole context again. The model and effort are advice; only subagents, such as the reviewer, are started with them.
+- **No conversion into quota or money.** The report counts tokens by class. How they weigh on your 5-hour or 7-day limit is not known.
+- **Suggested files can miss some.** They did not beat a plain search for the words of the title by the margin set beforehand (50 commits, [figures](./docs/v2/context-recall.md)), so `/crew-start` does not show them. `crew_tools.py context <task>` still lists them on request.
+- **Long test outputs are not shortened.** Tests, builds and linters were 3.2% of the tool output here (931 calls), then 6.3% (1533 calls, [results](./docs/v2/e2e-results.md#3-figures)), under the 10% set to build it ([decision](./docs/v2/spikes/output-digest-decision.md)).
+- **No warning while Claude goes round in circles.** `crew_tools.py loops` counts it afterwards.
+- **One repository measured**, this one. Figures come from Claude Code's transcripts, whose format is not documented: if it changes, the report says "unavailable" rather than guess.
+
+`crew_tools.py` comes with the plugin: ask Claude to run it, or see [Troubleshooting](#-troubleshooting) for the full path. `telemetry : off` stops the usage figures ([Configuration](#-configuration)); checkpoints, knowledge and risk levels have no switch. For what is stored and how to delete it, see [`SECURITY.md`](./SECURITY.md#what-is-stored-on-your-machine).
 
 <br>
 
@@ -413,7 +498,7 @@ Under the hood it sets `remote_claims : true` in `crew/CLAUDE_CONTEXT/CREW_CONFI
 
 ## 🔧 Configuration
 
-All optional.
+All optional. Environment variables:
 
 | Variable | Values | Effect |
 |---|---|---|
@@ -421,6 +506,15 @@ All optional.
 | `CREW_HOOK_PROFILE` | `minimal` | Skips the `PreToolUse` gate (`Stop` and `SessionEnd` keep syncing indexes and locks). |
 | `CREW_SESSION_DIGEST` | `off` | Disables the read-only `SessionStart` digest. |
 | `CREW_DASHBOARD_DIR` | `<path>` | Overrides where `crew/dashboard.bat` looks for `scripts/dashboard/server.py`. |
+
+Project settings, one `key : value` line each in `crew/CLAUDE_CONTEXT/CREW_CONFIG.md`. A missing line means the default, in bold:
+
+| Setting | Values | Effect |
+|---|---|---|
+| `review_floor` | **`quick`** \| `standard` \| `deep` | Minimum depth of the review at closure. It only adds checks: a risky change keeps its deeper review. The same line in a task file wins for that task. |
+| `telemetry` | **`on`** \| `off` | Usage figures, kept on your machine. `off` stops collecting them, and `/crew-efficiency` says so. |
+| `context_manifest` | **`auto`** \| `off` | Suggested files at the start of a task. No effect in this version, even if `doctor` shows it as active: the feature was [not kept](./docs/v2/context-recall.md). |
+| `output_digest` | **`auto`** \| `off` | Shortened test and build outputs. No effect in this version: the feature was [not built](./docs/v2/spikes/output-digest-decision.md). |
 
 <br>
 
@@ -499,9 +593,24 @@ Then run `/crew-update` in each project. **Your project files are safe:** the `/
 | The `/crew-*` commands do not appear. | Restart Claude Code after installing. Check with `claude plugin list`. |
 | No status bands or panes. | Run `claude plugin validate .` and look for `hooks/hooks.json names a hooks module`. If it is missing, update Claude Code. |
 | A write was refused with `exit 2`. | Another session holds a lock on that zone. Run `/crew-status` to see who, finish or pause that batch, or pick another one with `/crew-start`. `CREW_HOOK_PROFILE=minimal` turns the gate off. |
+| A feature seems inactive, or `/crew-efficiency` says "unavailable". | Ask Claude to run `crew_tools.py doctor`, or run it yourself (below). It shows the versions, Python, Git, the local store, the settings in effect and why a feature is off. It changes nothing. |
 | `plugin update` says "already at the latest version". | The `version` in `.claude-plugin/plugin.json` was not bumped; see [Updating](#-updating). |
 | The dashboard does not start on Windows. | Python 3 must be on the `PATH` (`py` or `python`), and the plugin must be installed for `crew/dashboard.bat` to find the server. |
 | `/crew-init` stops on a placeholder. | That is intended: it fails loudly until every `<placeholder>` is filled (`check_placeholders.py`). |
+
+To run a `crew_tools.py` command from a terminal, go to the project folder. With the plugin, replace `1.11.0` with your version, given by `/crew-version`:
+
+```bash
+# Bash
+CLAUDE_PROJECT_DIR="$PWD" python "$HOME/.claude/plugins/cache/crew-mates/crew-mates/1.11.0/scripts/crew_tools.py" doctor
+```
+
+```powershell
+# PowerShell
+$env:CLAUDE_PROJECT_DIR = "$PWD"; python "$HOME/.claude/plugins/cache/crew-mates/crew-mates/1.11.0/scripts/crew_tools.py" doctor
+```
+
+Keep `CLAUDE_PROJECT_DIR`: without it, most commands work on the plugin's own folder instead of your project. With a manual clone, `python crew/crew_tools.py doctor` is enough. The answer is JSON; the `report` field of `doctor` holds the same content as text.
 
 <br>
 
@@ -533,7 +642,8 @@ No, it is built on Claude Code hooks, skills and plugins.
 | [`crew/CLAUDE_CONTEXT/LIFECYCLE.md`](./template/crew/CLAUDE_CONTEXT/LIFECYCLE.md) | Task lifecycle and batching rules in full (template copy). |
 | [`CHANGELOG.md`](./CHANGELOG.md) | What changed in every version. |
 | [`CONTRIBUTING.md`](./CONTRIBUTING.md) | Dev setup and how to send a PR. |
-| [`SECURITY.md`](./SECURITY.md) | How to report a vulnerability. |
+| [`SECURITY.md`](./SECURITY.md) | How to report a vulnerability, what is stored on your machine and how to delete it. |
+| [`docs/v2/e2e-results.md`](./docs/v2/e2e-results.md) | What was tested and measured, with the size of each sample. |
 | [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md) | Community rules. |
 
 <br>
