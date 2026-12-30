@@ -1231,15 +1231,18 @@ def test_gate_worktree_blocks_zone_claimed_from_main(tmp_path, monkeypatch):
     assert ei.value.code == 2
 
 
-def _bash_gate(command, cwd=None, session="ME"):
-    """True when the gate blocks this Bash command."""
+def _gate_blocks(tool, tool_input, session="ME", **payload):
+    """True when the gate blocks this call."""
     try:
-        h.gate_pretooluse({"tool_name": "Bash", "session_id": session, "tool_input": {"command": command},
-                           **({"cwd": str(cwd)} if cwd else {})})
+        h.gate_pretooluse({"tool_name": tool, "session_id": session, "tool_input": tool_input, **payload})
     except SystemExit as e:
         assert e.code == 2
         return True
     return False
+
+
+def _bash_gate(command, cwd=None, session="ME"):
+    return _gate_blocks("Bash", {"command": command}, session, **({"cwd": str(cwd)} if cwd else {}))
 
 
 @pytest.fixture
@@ -1286,16 +1289,28 @@ def test_a_resume_marker_only_claims_a_task_in_progress_or_paused(tmp_path, monk
     assert h._slug_session_map(h.load_locks()) == ({slug: "ME"} if claimed else {})
 
 
-@pytest.mark.parametrize("local", [None, "# Batching\n"])  # ignored by Git, or older than the task
-def test_a_resume_marker_finds_the_batch_worktree_through_the_main_checkout(tmp_path, monkeypatch, local):
+def _task_file(folder, slug="t.md"):
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / slug).write_text("# T\n", encoding="utf-8")
+
+
+# Batches of a worktree: ignored by Git, or older than the task, or than the last tasks of its batch
+OLD_BATCHES = [None, "# Batching\n", "# Batching\n\n## Batch Zone1\n\nZone : `old/`\n\n- `old.md`\n"]
+
+
+def _worktree_with_batches(tmp_path, monkeypatch, local):
     main, wt = _two_checkouts(tmp_path)
     _as_checkout(monkeypatch, wt, main)
     h.BATCH_FILE.unlink()
     if local:
         h.BATCH_FILE.write_text(local, encoding="utf-8")
-    folder = tmp_path / "main-batch-zone1" / "crew" / "CURRENT_TASKS"
-    folder.mkdir(parents=True)
-    (folder / "t.md").write_text("# T\n", encoding="utf-8")
+    return main, wt
+
+
+@pytest.mark.parametrize("local", OLD_BATCHES)
+def test_a_resume_marker_finds_the_batch_worktree_through_the_main_checkout(tmp_path, monkeypatch, local):
+    _, wt = _worktree_with_batches(tmp_path, monkeypatch, local)
+    _task_file(tmp_path / "main-batch-zone1" / "crew" / "CURRENT_TASKS")
     assert not _bash_gate(': "crew-resume:t.md"', wt)
     assert h._slug_session_map(h.load_locks()) == {"t.md": "ME"}
 
@@ -1305,6 +1320,106 @@ def test_a_resume_marker_is_refused_when_another_session_holds_the_task(zoned):
     h.DIRS["CURRENT_TASKS"].mkdir()
     _put(h.DIRS, "CURRENT_TASKS", "t.md")
     assert _bash_gate(': "crew-resume:t.md"', main)
+    assert h._slug_session_map(h.load_locks()) == {"t.md": "OTHER"}
+
+
+MOVE = _git_mv_command("{0}")
+
+
+@pytest.mark.parametrize("slug", ["t.md", "closed.md", "ghost.md"])  # listed, closed, in no batch
+@pytest.mark.parametrize("command", [
+    f"cat > note.md <<'EOF'\n{MOVE}\nEOF",
+    f"git commit -m \"$(cat <<'EOF'\nfix: a\n\n{MOVE}\nEOF\n)\"",
+    f"ls # {MOVE}",
+    f"grep -rn '{MOVE}' docs",
+    f"bash tools/note.sh <<'EOF'\n{MOVE}\nEOF",
+    f"bash -c 'cat > note.md' <<'EOF'\n{MOVE}\nEOF",
+])
+def test_a_move_that_is_only_quoted_claims_and_blocks_nothing(tmp_path, monkeypatch, command, slug):
+    main, _ = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, main, main)
+    h.BATCH_FILE.write_text(h.BATCH_FILE.read_text(encoding="utf-8") + "- ~~`closed.md`~~\n", encoding="utf-8")
+    _task_file(h.DIRS["TODO"], slug)
+    assert not _bash_gate(command.format(slug), main)
+    assert h.load_locks()["sessions"] == {}
+
+
+@pytest.mark.parametrize("command", [
+    MOVE.format("t.md"),
+    'cd "$(git rev-parse --show-toplevel)" && git mv -f crew/TODO/t.md crew/CURRENT_TASKS/',
+    'git mv "$ROOT/crew/TODO/t.md" "$ROOT/crew/CURRENT_TASKS/t.md"',
+    "git mv 'crew\\TODO\\t.md' 'crew\\CURRENT_TASKS\\t.md'",
+    "mv a.txt b.txt; " + MOVE.format("t.md"),
+    f"cat > a.md <<'EOF'\n{MOVE.format('ghost.md')}\nEOF\n{MOVE.format('t.md')}",
+    f"bash <<'EOF'\n{MOVE.format('t.md')}\nEOF",
+    f"bash -euo pipefail -s now <<'EOF'\n{MOVE.format('t.md')}\nEOF",
+    "echo '# T' > crew/TODO/t.md && " + MOVE.format("t.md"),
+    "rtk " + MOVE.format("t.md"),
+])
+def test_a_move_that_is_run_claims_its_task(tmp_path, monkeypatch, command):
+    """Whether its file is there or not: the same command may create it, and it may be in a worktree unknown here."""
+    main, _ = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, main, main)
+    assert not _bash_gate(command, main)
+    assert h._slug_session_map(h.load_locks()) == {"t.md": "ME"}
+
+
+@pytest.mark.parametrize("folder, claimed", [
+    ("main/crew/TODO", True),
+    ("wt/crew/TODO", True),                     # this checkout
+    ("main-batch-zone1/crew/TODO", True),       # the worktree of its batch
+    ("main/crew/PAUSED", False),                # not where the command takes it
+    ("main/crew/CURRENT_TASKS", False),         # moved already
+])
+def test_without_crewlib_a_move_only_claims_a_task_that_is_there(tmp_path, monkeypatch, folder, claimed):
+    """The text of a heredoc cannot be told from a command there: the file is the only sign."""
+    main, wt = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, wt, main)
+    monkeypatch.setattr(h, "_crewlib", lambda name: None)
+    _task_file(tmp_path / folder)
+    assert not _bash_gate(MOVE.format("t.md"), wt)
+    assert h._slug_session_map(h.load_locks()) == ({"t.md": "ME"} if claimed else {})
+
+
+@pytest.mark.parametrize("command", [MOVE.format("ghost.md"), "for t in a b; do git mv crew/TODO/$t.md crew/CURRENT_TASKS/$t.md; done"])
+def test_a_move_of_a_task_in_no_batch_is_still_blocked(tmp_path, monkeypatch, command):
+    main, _ = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, main, main)
+    assert _bash_gate(command, main)
+
+
+@pytest.mark.parametrize("local", OLD_BATCHES)
+def test_a_worktree_guards_the_zones_known_to_the_main_checkout(tmp_path, monkeypatch, local):
+    main, wt = _worktree_with_batches(tmp_path, monkeypatch, local)
+    _seed_lock("OTHER")
+
+    def edit_blocked(root, session="ME"):
+        return _gate_blocks("Edit", {"file_path": str(root / "zone1" / "x.py")}, session)
+    assert [edit_blocked(root) for root in (main, wt, tmp_path / "main-batch-zone1")] == [True] * 3
+    assert _bash_gate("rm zone1/x.py", wt)
+    assert not edit_blocked(wt, "OTHER") and not _bash_gate("rm zone2/x.py", wt)
+
+
+@pytest.mark.parametrize("local", OLD_BATCHES)
+@pytest.mark.parametrize("command, folder", [(MOVE.format("t.md"), "TODO"), (': "crew-resume:t.md"', "CURRENT_TASKS")])
+def test_a_claim_in_a_worktree_knows_its_batch(tmp_path, monkeypatch, local, command, folder):
+    _, wt = _worktree_with_batches(tmp_path, monkeypatch, local)
+    _task_file(h.DIRS[folder])
+    assert not _bash_gate(command, wt)
+    lock = h.load_locks()["sessions"]["ME"]
+    assert (lock["batch"], lock["worktree"], lock["branch"]) == ("Batch Zone1", "../main-batch-zone1", "crew/batch-zone1")
+    from crewlib import events, store
+    with store.open(events.tables) as st:
+        assert st.read("SELECT task, batch FROM task_event") == [("t", "Batch Zone1")]
+
+
+@pytest.mark.parametrize("local", OLD_BATCHES)
+def test_a_move_in_a_worktree_sees_the_neighbours_known_to_the_main_checkout(tmp_path, monkeypatch, local):
+    main, wt = _worktree_with_batches(tmp_path, monkeypatch, local and local + "- `new.md`\n")
+    batches = main / "crew" / "CLAUDE_BATCH.md"
+    batches.write_text(batches.read_text(encoding="utf-8") + "- `new.md`\n", encoding="utf-8")
+    _seed_lock("OTHER")
+    assert _bash_gate("echo '# T' > crew/TODO/new.md; " + MOVE.format("new.md"), wt)
     assert h._slug_session_map(h.load_locks()) == {"t.md": "OTHER"}
 
 
@@ -1367,6 +1482,12 @@ def test_a_resume_marker_is_refused_when_another_session_holds_the_task(zoned):
     # The command is not the first word
     ("sudo -u me rm zone1/x.py", ".", True),
     ("A=1 timeout 5 rm zone1/x.py", ".", True),
+    ("timeout -s KILL 5 rm zone1/x.py", ".", True),
+    ("sudo timeout -s USR1 5 rm zone1/x.py", ".", True),
+    ("stdbuf -o L rm zone1/x.py", ".", True),
+    ("sudo -s rm zone1/x.py", ".", True),                # not an option with a value there
+    ("setsid rm zone1/x.py", ".", True),
+    ("git --git-dir .git --work-tree . rm zone1/x.py", ".", True),
     ("ls | xargs -I {} mv {} zone1/", ".", True),
     ("git rm -q zone1/x.py", ".", True),
     ("git -C zone1 rm x.py", ".", True),
@@ -1378,6 +1499,10 @@ def test_a_resume_marker_is_refused_when_another_session_holds_the_task(zoned):
     ("rm $'it\\'s' zone1/x.py; echo 'a'", ".", True),
     ("bash <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
     ("A=1 sudo bash -s <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
+    ("bash -eo pipefail <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
+    ("bash run.sh <<'EOF'\nrm zone1/x.py\nEOF", ".", False),
+    ("bash /dev/stdin <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
+    ("bash --rcfile a.sh <<'EOF'\nrm zone1/x.py\nEOF", ".", True),
 ])
 def test_gate_reads_relative_paths_from_the_folder_of_the_command(zoned, command, cwd, blocked):
     main, _ = zoned

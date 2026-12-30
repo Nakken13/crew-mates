@@ -440,7 +440,7 @@ def _record_route(task, advice, session):
 
 
 def _batch_of(slug, sections):
-    section = find_section_for(slug, sections)
+    section = find_section_for(slug, sections) or _batch_section(slug)
     return _batch_key(section["header"]) if section else None
 
 
@@ -709,7 +709,7 @@ def _register_task_lock(slug, session_id, locks, now_dt, sections=None):
     invisible (same spirit as the _slug_session_map warning). Returns
     the updated session entry."""
     sections = sections if sections is not None else load_sections()
-    section = find_section_for(slug, sections)
+    section = find_section_for(slug, sections) or _batch_section(slug)
     sessions = locks.setdefault("sessions", {})
     info = sessions.setdefault(session_id, {"batch": None, "tasks": [], "worktree": None,
                                               "branch": None, "since": now_dt.isoformat()})
@@ -783,19 +783,26 @@ def find_section_for(slug, sections):
 
 
 def load_sections():
-    """Parses CLAUDE_BATCH.md into batch sections (empty list if missing).
-    Used by both the Stop hook (main) and the PreToolUse guard
-    (gate_pretooluse) — single source to avoid duplication."""
+    """Parses the CLAUDE_BATCH.md of this checkout into batch sections (empty list if missing).
+    To search by task, from a worktree too: `_sections_for`."""
     return slugs_by_batch_section(BATCH_FILE.read_text(encoding="utf-8")) if BATCH_FILE.exists() else []
 
 
+def _sections_for(names):
+    """Batch sections, for a search by task. In a worktree CLAUDE_BATCH.md may be absent (ignored by Git) or older than
+    some of the tasks `names`: the sections of the main checkout that list those come first. A batch may then be there
+    twice: not for `check_zone_overlaps`, which compares the sections with each other."""
+    sections = load_sections()
+    missing = set(names).difference(*(s["slugs"] for s in sections))
+    if missing and ROOT != MAIN_ROOT:
+        known = slugs_by_batch_section(_read_task(MAIN_ROOT / "crew" / "CLAUDE_BATCH.md"))
+        sections = [s for s in known if s["slugs"] & missing] + sections
+    return sections
+
+
 def _batch_section(name):
-    """Batch section of a task. In a worktree CLAUDE_BATCH.md may be absent (ignored by Git) or older than the task:
-    the main checkout's is then read."""
-    section = find_section_for(name, load_sections())
-    if section is None and ROOT != MAIN_ROOT:
-        section = find_section_for(name, slugs_by_batch_section(_read_task(MAIN_ROOT / "crew" / "CLAUDE_BATCH.md")))
-    return section
+    """Batch section of a task."""
+    return find_section_for(name, _sections_for([name]))
 
 
 def _task_zone(name, text):
@@ -842,9 +849,11 @@ def _tokenize_command(command):
 
 
 def _extract_git_mv_task(command):
-    """If `command` contains a `git mv` moving a file from
+    """If `command` runs a `git mv` moving a file from
     crew/TODO/ OR crew/PAUSED/ to crew/CURRENT_TASKS/, returns its slug
-    (file name). Otherwise None. Best-effort: does not parse a complex
+    (file name) and "TODO" or "PAUSED". Otherwise (None, None). A command that is only quoted
+    (heredoc, comment) does not count, except without crewlib/shellwrites.py:
+    every `mv` of the text is then taken. Best-effort: does not parse a complex
     shell, only covers the documented case `git mv crew/{TODO,PAUSED}/
     x.md crew/CURRENT_TASKS/x.md` (with possible flags before the two
     paths). PAUSED is treated like TODO here: a post-pause resume must
@@ -856,25 +865,26 @@ def _extract_git_mv_task(command):
     todo_name, current_name = DIRS["TODO"].name, DIRS["CURRENT_TASKS"].name
     paused_name = DIRS["PAUSED"].name
     if "mv" not in command or current_name not in command:
-        return None
+        return None, None
     if todo_name not in command and paused_name not in command:
-        return None
-    norm = _tokenize_command(command)
-    for mv_i, tok in enumerate(norm):
-        if tok != "mv":
-            continue
-        args = [t for t in norm[mv_i + 1:] if not t.startswith("-")]
+        return None, None
+    scan = _crewlib("shellwrites")
+    if scan:
+        moves = scan.moves(command)
+    else:
+        words = _tokenize_command(command)
+        moves = [words[i + 1:] for i, word in enumerate(words) if word == "mv"]
+    for words in moves:
+        args = [w.replace("\\", "/") for w in words if not w.startswith("-")]
         if len(args) < 2:
             continue
         src, dst = args[0], args[1]
-        if f"{current_name}/" not in dst:
+        if f"{current_name}/" not in dst or not src.endswith(".md"):
             continue
-        if f"{todo_name}/" not in src and f"{paused_name}/" not in src:
-            continue
-        if not src.endswith(".md"):
-            continue
-        return src.rsplit("/", 1)[-1]
-    return None
+        for folder in ("TODO", "PAUSED"):
+            if f"{DIRS[folder].name}/" in src:
+                return src.rsplit("/", 1)[-1], folder
+    return None, None
 
 
 def _extract_resume_claim(command):
@@ -933,6 +943,13 @@ def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, 
         sys.exit(2)
 
 
+def _task_is_in(slug, section, *folders):
+    """Whether the task file is in one of these folders of crew/: here, in the main checkout, or in the worktree of its
+    batch (`section`, None if unknown)."""
+    checkouts = {ROOT, MAIN_ROOT, *([MAIN_ROOT / _worktree_paths_for(section["header"])[0]] if section else [])}
+    return slug in _task_slugs(*(c / "crew" / folder for c in checkouts for folder in folders))
+
+
 def _claim_resume_lock(slug, session_id):
     """Claims (or refreshes) the live lock for a task ALREADY present in
     CURRENT_TASKS that a session resumes (`/crew-start` Case A), or in PAUSED.
@@ -944,10 +961,8 @@ def _claim_resume_lock(slug, session_id):
     triggered any check — neither lock nor collision.
     Preventive (before the session starts editing the task), not
     retroactive like the Stop check. See `_claim_lock` for details."""
-    sections = load_sections()
-    section = _batch_section(slug)
-    checkouts = [ROOT, MAIN_ROOT, *([MAIN_ROOT / _worktree_paths_for(section["header"])[0]] if section else [])]
-    if slug not in _task_slugs(*(c / "crew" / name for c in checkouts for name in ("CURRENT_TASKS", "PAUSED"))):
+    sections = _sections_for([slug])
+    if not _task_is_in(slug, find_section_for(slug, sections), "CURRENT_TASKS", "PAUSED"):
         return
     _claim_lock(slug, session_id, "resume", sections)
     _record_events(lambda: [("resume", slug, session_id, _batch_of(slug, sections))])
@@ -974,15 +989,18 @@ def _claim_git_mv_lock(slug, session_id, sections):
     )
 
 
-def _locked_zones_by_others(sections, locks, session_id):
+def _locked_zones_by_others(locks, session_id, sections=None):
     """Returns [(zone_path, section_header, other_session_id, since), ...]
     for each `Zone:` of an ACTIVE batch (>=1 task locked) by a
-    session != session_id — the list the hardened gate must block."""
+    session != session_id — the list the hardened gate must block.
+    Without `sections`, reads them, only if another session holds a task."""
     out = []
     sessions = locks.get("sessions", {})
-    slug_sessions = _slug_session_map(locks)
-    for section in sections:
-        others = sorted(_section_lock_sessions(section, locks, slug_sessions) - {session_id})
+    held = {slug: sid for slug, sid in _slug_session_map(locks).items() if sid != session_id}
+    if not held:
+        return out
+    for section in _sections_for(held) if sections is None else sections:
+        others = sorted(_section_lock_sessions(section, locks, held))
         if not others:
             continue
         other = others[0]
@@ -1094,7 +1112,7 @@ def gate_pretooluse(payload):
         2. `git mv` TODO->CURRENT_TASKS: blocks if the task is not categorized
            in any batch, or if a neighbour in its batch is already
            locked by ANOTHER session (same rule as
-           check_batch_collisions at Stop);
+           check_batch_collisions at Stop), and locks it;
         3. best-effort generic scan (crewlib/shellwrites.py, or
            `_rough_changed_paths` without it) against the
            same locked zones, for `rm`/`mv`/`cp`/redirection.
@@ -1115,7 +1133,7 @@ def gate_pretooluse(payload):
 
     if tool_name in ("Edit", "Write", "MultiEdit"):
         locks = load_locks()
-        _gate_check_path(tool_input.get("file_path"), _locked_zones_by_others(load_sections(), locks, session_id), locks)
+        _gate_check_path(tool_input.get("file_path"), _locked_zones_by_others(locks, session_id), locks)
         return
 
     if tool_name != "Bash":
@@ -1127,14 +1145,10 @@ def gate_pretooluse(payload):
     if resume_slug is not None:
         _claim_resume_lock(resume_slug, session_id)  # and the rest of the command is still checked
 
-    # Loaded once for the rest of the command (git mv +
-    # generic scan below) rather than re-read/re-parsed per candidate —
-    # a compound command may produce several paths to check.
-    sections = load_sections()
     locks = load_locks()
-
-    slug = _extract_git_mv_task(command)
+    slug, folder = _extract_git_mv_task(command)
     if slug:
+        sections = _sections_for([slug, *_slug_session_map(locks)])  # those held: a neighbour may be listed only there
         section = find_section_for(slug, sections)
         if section is None:
             sys.stderr.write(
@@ -1143,16 +1157,19 @@ def gate_pretooluse(payload):
                 "or dispatch the manager persona (/crew-start), which does it for you.\n"
             )
             sys.exit(2)
-        reason = check_batch_collisions({slug}, sections, locks, session_id)
-        if reason:
-            sys.stderr.write(reason + "\n")
-            sys.exit(2)
-        if session_id:
-            _claim_git_mv_lock(slug, session_id, sections)
-            from_paused = f"{DIRS['PAUSED'].name}/{slug}" in command.replace("\\", "/")
-            _record_events(lambda: [("resume" if from_paused else "start", slug, session_id, _batch_key(section["header"]))])
+        # A move that is run counts even without its file, which the same command may create. Without crewlib it may
+        # only be quoted: the file is then the only sign.
+        if _crewlib("shellwrites") or _task_is_in(slug, section, folder):
+            reason = check_batch_collisions({slug}, sections, locks, session_id)
+            if reason:
+                sys.stderr.write(reason + "\n")
+                sys.exit(2)
+            if session_id:
+                _claim_git_mv_lock(slug, session_id, sections)
+                event = "resume" if folder == "PAUSED" else "start"
+                _record_events(lambda: [(event, slug, session_id, _batch_key(section["header"]))])
 
-    zones = _locked_zones_by_others(sections, locks, session_id)
+    zones = _locked_zones_by_others(locks, session_id)
     if not zones:
         return
     scan = _crewlib("shellwrites")
@@ -3633,7 +3650,7 @@ def _zone_collision(section, slug, locks, session_id, sections):
     """Reason when the batch zone of `slug` overlaps a zone locked by ANOTHER session
     (any batch: a same-batch zone held by someone else is a collision too), else None."""
     mine = section["zone_paths"]
-    for zp, header, other, since in _locked_zones_by_others(sections, locks, session_id):
+    for zp, header, other, since in _locked_zones_by_others(locks, session_id, sections):
         if any(_path_overlaps(x, zp) for x in mine):
             return (f"Zone collision — `{slug}` (zone of \"{section['header']}\") overlaps `{zp}` of the active batch "
                     f"\"{header}\" held by another session (since {since}). Pick another batch.")

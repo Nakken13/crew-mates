@@ -243,6 +243,7 @@ def test_the_guarded_moves_are_recorded(startrepo, monkeypatch):
     _, dirs, _ = startrepo
     _put(dirs, "TODO", "a1.md")
     _gate(monkeypatch, "git mv crew/TODO/a1.md crew/CURRENT_TASKS/a1.md")
+    os.replace(dirs["TODO"] / "a1.md", dirs["PAUSED"] / "a1.md")
     _gate(monkeypatch, "git mv crew/PAUSED/a1.md crew/CURRENT_TASKS/a1.md")
     _gate(monkeypatch, ': "crew-resume:ghost.md"')  # no such task
     _put(dirs, "CURRENT_TASKS", "a2.md")
@@ -261,6 +262,20 @@ def test_stop_records_the_moves_nothing_else_saw(startrepo, monkeypatch, capsys)
     _run_stop(monkeypatch, capsys)
     _run_stop(monkeypatch, capsys)
     assert _logged() == [("start", "a1", "S1"), ("reopen", "a2", "S1")]
+
+
+def test_stop_knows_the_batch_in_a_worktree_without_batch_file(startrepo, monkeypatch, capsys, tmp_path_factory):
+    root, dirs, _ = startrepo
+    main = tmp_path_factory.mktemp("main")
+    (main / "crew").mkdir()
+    os.replace(h.BATCH_FILE, main / "crew" / "CLAUDE_BATCH.md")
+    monkeypatch.setattr(h, "MAIN_ROOT", main)
+    _put(dirs, "TODO", "a1.md")
+    _run_stop(monkeypatch, capsys)
+    os.replace(dirs["TODO"] / "a1.md", dirs["CURRENT_TASKS"] / "a1.md")
+    _run_stop(monkeypatch, capsys)
+    with store.open(events.tables) as st:
+        assert st.read("SELECT task, batch FROM task_event") == [("a1", "Batch A")]
 
 
 def test_a_started_task_is_not_recorded_again_by_stop(startrepo, monkeypatch, capsys):

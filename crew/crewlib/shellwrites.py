@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Files that a Bash command changes, read from its text, for the batch gate of crew_hook.py.
+"""Files that a Bash command changes, and the `mv` it runs, read from its text, for the batch gate of crew_hook.py.
 
 Best effort, not a shell: what `rm`, `mv` and `cp` change and the targets of `>`, each read from the folder where the `cd`
 before it lead. Text is not a command: quoted arguments, comments and heredocs are left out, except the script given to
-`bash` and what `$(...)` runs. A path that only the shell knows (`$X/a`) is left out too.
+`bash` and what `$(...)` runs. A path that only the shell knows (`$X/a`) is left out too. Not read: backticks, the body of
+a function, a text piped to `bash`.
 """
 import os
 import re
@@ -36,9 +37,17 @@ _IN_QUOTES_RE = re.compile(r"""
 """, re.VERBOSE | re.DOTALL)
 _COMMENT_RE = re.compile(r"[^\n]*")
 _BEFORE = {"{", "!", "then", "do", "else", "elif", "if", "while", "until", "time"}
-# What may come before the name of a program, with options and their values
-_PREFIXES = {"sudo", "env", "command", "exec", "nohup", "nice", "timeout", "xargs", "git"}
-_WITH_VALUE = {"-C", "-I", "-c", "-k", "-n", "-u"}
+# What may come before the name of a program: other programs, each with its options that take a value
+_PREFIXES = {
+    **dict.fromkeys(("command", "exec", "nohup", "rtk", "setsid", "winpty"), ()),
+    "env": ("-C", "-u"),
+    "git": ("-C", "-c", "--git-dir", "--work-tree"),
+    "nice": ("-n",),
+    "stdbuf": ("-e", "-i", "-o"),
+    "sudo": ("-g", "-u"),
+    "timeout": ("-k", "-s"),
+    "xargs": ("-I", "-L", "-P", "-d", "-n", "-s"),
+}
 _NOT_A_COMMAND_RE = re.compile(r"-.*|\w+=.*|\d+[smhd]?", re.DOTALL)
 _SHELLS = {"bash", "sh", "zsh", "dash"}
 _MAX_DEPTH = 10  # scripts within scripts
@@ -101,23 +110,27 @@ def _split_find(words):
 
 def _command(words, folder):
     """(program, arguments, folder) of a command, without what comes before the name of the program."""
-    start = 0
+    start, with_value = 0, ()
     while start < len(words):
         word = words[start]
-        if word in _WITH_VALUE:
+        if word in with_value:
             if word == "-C":  # `git -C folder rm`
                 folder = _go(folder, "".join(words[start + 1:start + 2]))
             start += 2
-        elif word in _BEFORE or _name(word) in _PREFIXES or _NOT_A_COMMAND_RE.fullmatch(word):
+        elif _name(word) in _PREFIXES:
+            with_value = _PREFIXES[_name(word)]
+            start += 1
+        elif word in _BEFORE or _NOT_A_COMMAND_RE.fullmatch(word):
             start += 1
         else:
             break
     return _name("".join(words[start:start + 1])), words[start + 1:], folder
 
 
-def _changes(words, folder):
-    """[(path, folder)] of what `rm`, `mv` or `cp` changes in one command."""
-    program, words, folder = _command(words, folder)
+def _changes(program, words, folder):
+    """[(path, folder)] of what `rm`, `mv`, `cp` or a `>` changes."""
+    if program == ">":
+        return [(path, folder) for path in words]
     if program not in ("rm", "mv", "cp"):
         return []
     options = [w for w in words if w.startswith("-")]
@@ -160,7 +173,24 @@ def _scripts(words):
     return [" ".join(words[1:])] if words[:1] == ["eval"] else []
 
 
-def _scan(command, folder, found, depth=0):
+def _runs_its_input(words, folder):
+    """Whether this command runs the text that it is given (`bash <<EOF`), rather than `-c` or a file."""
+    program, words, _ = _command(words, folder)
+    if program not in _SHELLS:
+        return False
+    words = iter(words)
+    for word in words:
+        if re.fullmatch(r"-[A-Za-z]*s|/dev/stdin|/dev/fd/0", word):
+            return True
+        if re.fullmatch(r"[-+][A-Za-z]*[oO]|--(?:rc|init-)file", word):
+            next(words, None)  # its value: `-o pipefail`
+        elif re.fullmatch(r"-[A-Za-z]*c|[^-+].*", word, re.DOTALL):
+            return False
+    return True
+
+
+def _scan(command, folder, depth=0):
+    """Yields (program, arguments, folder) for each command that `command` runs, and each `>` as a program."""
     if depth > _MAX_DEPTH:
         return
     level, outer, heredocs, at = _Level(folder, folder), [], [], 0
@@ -168,11 +198,12 @@ def _scan(command, folder, found, depth=0):
     def end_command():
         level.end_word()
         level.redirected = None
-        changes = [change for words in _split_find(level.words) for change in _changes(words, level.folder)]
-        for path, start in changes + [(target, level.folder) for target in level.targets]:
-            found[_place(path, start)] = None
+        for words in _split_find(level.words):
+            yield _command(words, level.folder)
+        for target in level.targets:
+            yield ">", [target], level.folder
         for script in _scripts(level.words):
-            _scan(script, level.folder, found, depth + 1)
+            yield from _scan(script, level.folder, depth + 1)
         _follow_cd(level)
         level.words, level.targets = [], []
 
@@ -199,23 +230,22 @@ def _scan(command, folder, found, depth=0):
             level.redirect("<" if kind == "read" else ">&" if text == ">&" else ">")
         elif kind and kind.startswith("tag"):
             level.redirect(None)
-            script = _command(level.words, level.folder)[0] in _SHELLS
-            heredocs.append((match["tabs"], match[kind], level.folder, script))
+            heredocs.append((match["tabs"], match[kind], level.folder, _runs_its_input(level.words, level.folder)))
         elif kind == "space":
             level.end_word()
         elif kind == "end":
-            end_command()
+            yield from end_command()
             if text == ")" and outer:
                 level = outer.pop()
             elif text == "\n":
                 for tabs, tag, start, script in heredocs:
                     last = re.compile(rf"^{'	*' if tabs else ''}{re.escape(tag)}\r?$", re.MULTILINE).search(command, at)
                     if script:
-                        _scan(command[at:last.start() if last else None], start, found, depth + 1)
+                        yield from _scan(command[at:last.start() if last else None], start, depth + 1)
                     at = last.end() if last else len(command)
                 heredocs = []
     while True:
-        end_command()
+        yield from end_command()
         if not outer:
             return
         level = outer.pop()
@@ -223,6 +253,10 @@ def _scan(command, folder, found, depth=0):
 
 def changed_paths(command):
     """Paths that `command` changes, without repeats. A relative one starts from the folder where the command is run."""
-    found = {}
-    _scan(command, "", found)
-    return [path for path in found if path]
+    changes = (change for run in _scan(command, "") for change in _changes(*run))
+    return [path for path in dict.fromkeys(_place(*change) for change in changes) if path]
+
+
+def moves(command):
+    """Arguments of each `mv` or `git mv` that `command` runs, as written: a variable keeps its name."""
+    return [arguments for program, arguments, _ in _scan(command, "") if program == "mv"]
