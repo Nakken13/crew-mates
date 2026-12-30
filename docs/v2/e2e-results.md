@@ -33,14 +33,14 @@ which no command deletes.
 
 ## 2. Defects found
 
-Defects 1 and 2 are fixed since. Each of the others has a task and a test marked `xfail(strict=True)`: the test suite fails as soon as the defect is gone and the mark is not.
+Defects 1, 2 and 4 are fixed since. The other one has a task and a test marked `xfail(strict=True)`: the test suite fails as soon as the defect is gone and the mark is not.
 
 | # | Defect | In 1.9.0 | Task |
 |---|---|---|---|
 | 1 | Without `crewlib`, a shell command (`rm`, `mv`, `>`) may touch a zone locked by another session. `Edit` and `Write` are still blocked. | no: **regression** | `fix-guard-without-crewlib` (fixed) |
 | 2 | `/crew-update` after a seeding replaces the project's `CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and `check_placeholders.py` with those of the crew-mates repository. **Loss of text** if they are not in Git. | yes | `fix-update-overwrites-project-docs` (fixed) |
 | 3 | `start` without Git prints nothing, exits 0 and keeps the lock. | yes | `fix-start-without-git` |
-| 4 | A command that only quotes `crew-resume:<task>.md` locks that task, even if it does not exist. New in V2: the event log keeps it, and the efficiency report shows it. | lock only | `fix-resume-marker-ghost-task` |
+| 4 | A command that only quotes `crew-resume:<task>.md` locks that task, even if it does not exist. New in V2: the event log keeps it, and the efficiency report shows it. | lock only | `fix-resume-marker-ghost-task` (fixed; quoting the marker of a task in progress or paused still claims it) |
 
 ## 3. Figures
 

@@ -244,6 +244,8 @@ def test_the_guarded_moves_are_recorded(startrepo, monkeypatch):
     _put(dirs, "TODO", "a1.md")
     _gate(monkeypatch, "git mv crew/TODO/a1.md crew/CURRENT_TASKS/a1.md")
     _gate(monkeypatch, "git mv crew/PAUSED/a1.md crew/CURRENT_TASKS/a1.md")
+    _gate(monkeypatch, ': "crew-resume:ghost.md"')  # no such task
+    _put(dirs, "CURRENT_TASKS", "a2.md")
     _gate(monkeypatch, ': "crew-resume:a2.md"')
     assert _logged() == [("start", "a1", "S1"), ("resume", "a1", "S1"), ("resume", "a2", "S1")]
 

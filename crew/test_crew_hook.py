@@ -1176,6 +1176,7 @@ def _as_checkout(monkeypatch, root, main):
     if the hook were running there: local ROOT/CTX/BATCH_FILE, shared lock."""
     monkeypatch.setattr(h, "ROOT", root)
     monkeypatch.setattr(h, "MAIN_ROOT", main)
+    monkeypatch.setattr(h, "DIRS", {name: root / "crew" / name for name in h.DIRS})
     monkeypatch.setattr(h, "CTX", root / "crew" / "CLAUDE_CONTEXT")
     monkeypatch.setattr(h, "BATCH_FILE", root / "crew" / "CLAUDE_BATCH.md")
     _, locks_file, locks_mutex = h._shared_lock_paths(root)
@@ -1256,10 +1257,55 @@ def zoned(tmp_path, monkeypatch):
 
 def test_gate_checks_the_rest_of_a_command_with_a_resume_marker(zoned):
     main, _ = zoned
-    h.save_locks({"sessions": {"OTHER": {**h.load_locks()["sessions"]["OTHER"], "tasks": ["t.md"]}}})
+    h.DIRS["CURRENT_TASKS"].mkdir()
+    _put(h.DIRS, "CURRENT_TASKS", "mine.md")
     assert _bash_gate(': "crew-resume:mine.md" && rm zone1/x.py', main)
     assert h._slug_session_map(h.load_locks()).get("mine.md") == "ME"  # the claim itself is kept
     assert not _bash_gate(': "crew-resume:mine.md"', main)
+
+
+@pytest.mark.parametrize("path, claimed", [
+    ("wt/crew/CURRENT_TASKS/t.md", True),                   # this checkout
+    ("wt/crew/PAUSED/t.md", True),
+    ("main/crew/CURRENT_TASKS/t.md", True),
+    ("main/crew/PAUSED/t.md", True),
+    ("main-batch-zone1/crew/CURRENT_TASKS/t.md", True),     # the worktree of its batch
+    ("main-batch-zone1/crew/PAUSED/t.md", True),
+    ("main/crew/TODO/t.md", False),                         # not started: nothing to resume
+    ("main/crew/CURRENT_TASKS/INDEX.md", False),            # generated, not a task
+    ("main/crew/CURRENT_TASKS/other.md", False),
+])
+def test_a_resume_marker_only_claims_a_task_in_progress_or_paused(tmp_path, monkeypatch, path, claimed):
+    main, wt = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, wt, main)
+    file = tmp_path / path
+    file.parent.mkdir(parents=True)
+    file.write_text("# T\n", encoding="utf-8")
+    slug = "INDEX.md" if file.name == "INDEX.md" else "t.md"
+    assert not _bash_gate(f': "crew-resume:{slug}"', wt)
+    assert h._slug_session_map(h.load_locks()) == ({slug: "ME"} if claimed else {})
+
+
+@pytest.mark.parametrize("local", [None, "# Batching\n"])  # ignored by Git, or older than the task
+def test_a_resume_marker_finds_the_batch_worktree_through_the_main_checkout(tmp_path, monkeypatch, local):
+    main, wt = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, wt, main)
+    h.BATCH_FILE.unlink()
+    if local:
+        h.BATCH_FILE.write_text(local, encoding="utf-8")
+    folder = tmp_path / "main-batch-zone1" / "crew" / "CURRENT_TASKS"
+    folder.mkdir(parents=True)
+    (folder / "t.md").write_text("# T\n", encoding="utf-8")
+    assert not _bash_gate(': "crew-resume:t.md"', wt)
+    assert h._slug_session_map(h.load_locks()) == {"t.md": "ME"}
+
+
+def test_a_resume_marker_is_refused_when_another_session_holds_the_task(zoned):
+    main, _ = zoned
+    h.DIRS["CURRENT_TASKS"].mkdir()
+    _put(h.DIRS, "CURRENT_TASKS", "t.md")
+    assert _bash_gate(': "crew-resume:t.md"', main)
+    assert h._slug_session_map(h.load_locks()) == {"t.md": "OTHER"}
 
 
 @pytest.mark.parametrize("command, cwd, blocked", [

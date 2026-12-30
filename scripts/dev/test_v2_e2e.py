@@ -317,7 +317,6 @@ def test_two_sessions_at_once(world):
     assert {s["state"] for s in world.tool("events", "intervals")["intervals"]} == {"paused"}
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="defect 4 of docs/v2/e2e-results.md: the lock was already taken in 1.9.0")
 def test_a_command_that_only_quotes_the_resume_marker_claims_nothing(world):
     _must(world.event("PreToolUse", tool_name="Bash", tool_input={"command": "grep -rn 'crew-resume:ghost.md' src"}))
     assert world.locks() == {} and world.tool("events", "intervals")["intervals"] == []

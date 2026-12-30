@@ -882,7 +882,8 @@ def _extract_resume_claim(command):
     `/crew-start` (Case A: resuming a task ALREADY in CURRENT_TASKS, no
     `git mv` so nothing for `_extract_git_mv_task` to intercept) must run
     before resuming work. `:` is the Bash no-op (no side effect)
-    — only the command text carries the intent to the hook.
+    — only the command text carries the intent to the hook. Found anywhere in the
+    text, so a command may only quote it: `_claim_resume_lock` checks the task.
     Returns the slug if found, otherwise None."""
     m = re.search(r"crew-resume:([\w\-.]+\.md)", command)
     return m.group(1) if m else None
@@ -934,7 +935,8 @@ def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, 
 
 def _claim_resume_lock(slug, session_id):
     """Claims (or refreshes) the live lock for a task ALREADY present in
-    CURRENT_TASKS that a session resumes (`/crew-start` Case A). Closes the hole
+    CURRENT_TASKS that a session resumes (`/crew-start` Case A), or in PAUSED.
+    Does nothing for any other name: the command only quotes the marker. Closes the hole
     in the historical mechanism: the lock was only set at the time of the `git mv`
     TODO->CURRENT_TASKS (see `_extract_git_mv_task`/`started` in `main()`),
     so two sessions independently resuming the SAME task already
@@ -943,6 +945,10 @@ def _claim_resume_lock(slug, session_id):
     Preventive (before the session starts editing the task), not
     retroactive like the Stop check. See `_claim_lock` for details."""
     sections = load_sections()
+    section = _batch_section(slug)
+    checkouts = [ROOT, MAIN_ROOT, *([MAIN_ROOT / _worktree_paths_for(section["header"])[0]] if section else [])]
+    if slug not in _task_slugs(*(c / "crew" / name for c in checkouts for name in ("CURRENT_TASKS", "PAUSED"))):
+        return
     _claim_lock(slug, session_id, "resume", sections)
     _record_events(lambda: [("resume", slug, session_id, _batch_of(slug, sections))])
 
