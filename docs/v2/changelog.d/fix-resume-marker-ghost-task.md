@@ -1,1 +1,0 @@
-- **Fix: quoting `crew-resume:` no longer claims a task that does not exist** — any Bash command that contained the marker (a `grep`, a test, a heredoc) locked the name it quoted and, since V2, recorded a `resume` event for it. The marker now only counts for a task in `CURRENT_TASKS/` or `PAUSED/`, in this checkout, the main one or the worktree of its batch.

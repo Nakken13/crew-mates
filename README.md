@@ -267,6 +267,15 @@ These are handled in-process by the mods, so they cost nothing and answer immedi
 | `/crew-ui weather [on\|off]` | One-line context-window gauge. |
 | `/crew-ui usage [on\|off]` | Orange band with your `/usage` stats (5 h, 7 d, context, cost). |
 
+### Chain the tasks: `/crew-auto`
+
+Type `/crew-auto` once: each time a task is closed and merged, it waits 5 s, then runs `/clear` and `/crew-start` for you. It costs no more than typing them yourself.
+
+- A question, a permission or a blocked task leaves you in charge; the chain goes on once the task is closed.
+- Send a message, or leave a draft in the prompt box, and the chain is on hold: nothing is cleared until you type `/crew-auto` again.
+- It turns itself off and says why when nothing is left to start, a closed task is not merged, a turn is interrupted or fails, or the 5-hour limit is used at 90 %.
+- `/crew-auto off` stops it, `/crew-auto status` says where it is. It is off until typed, and again after a restart of Claude Code.
+
 ### Specialist agents
 
 See [A crew of specialists](#-a-crew-of-specialists) for the 7 agents and how to run them in parallel.
@@ -324,7 +333,7 @@ If another session holds a lock on a file you try to edit, or your prompt cache 
 | 11 | `usage-band.ts` | Band | Orange `/usage` stats (5h and 7d limits, context, cost) on the right of the band, read from `$.session.usage()`. |
 | 12 | `crew-count-band.ts` | Band | Red `Crew x/n` right after the crew radar: x = batches running (paused ones excluded), n = most you can run in parallel with the current zones (running + launchable, same count as `/crew-count`, via the plugin's own `crew_hook.py`). n moves when a batch finishes and frees its zone. Hidden while unknown or if the count fails. In collab mode only your tasks count (other devs' TODO and remote claims left out). Recounted right after a tool that touches `crew/`, and between turns when the crew state changes on disk. |
 
-**Golden rules.** (1) **0 extra tokens**: no `$.model.complete`, no prompt injection, no LLM tool registration; everything relies on local telemetry, `crew/` files and `$.ui`. (2) **No dependencies**: pure TypeScript on Claude Code's sandboxed `$` API, no `node_modules`, no bundler. (3) **One entrypoint**: `hooks/register.ts` multiplexes lifecycle events across the 12 modules in `hooks/mods/`.
+**Golden rules.** (1) **0 extra tokens**: no `$.model.complete`, no prompt injection, no LLM tool registration; everything relies on local telemetry, `crew/` files and `$.ui`. One exception, off until you type it: `/crew-auto` runs `/clear` and `/crew-start` in your session. (2) **No dependencies**: pure TypeScript on Claude Code's sandboxed `$` API, no `node_modules`, no bundler. (3) **One entrypoint**: `hooks/register.ts` multiplexes lifecycle events across the 12 modules in `hooks/mods/`.
 
 **Layout of `hooks/`**
 
@@ -508,7 +517,7 @@ A task is a Markdown file and its state is the folder it is in. Finished work go
 No server, and no database to install. The hooks are stdlib-only Python scripts, the task state is Markdown and JSON in your repo, and usage history goes to a local SQLite file (`crew/.local/crew.db`, ignored by Git) that you can delete. The web dashboard is optional and listens on `127.0.0.1` only.
 
 **Does it send my code anywhere?**
-No. The hooks and mods only work with local files and session telemetry, and the mods spend zero LLM tokens. The one network action is optional team mode, which pushes a git ref to your own remote.
+No. The hooks and mods only work with local files and session telemetry, and the mods make no model call of their own; `/crew-auto`, off until you type it, starts the next task in your session as if you had typed `/crew-start`. The one network action is optional team mode, which pushes a git ref to your own remote.
 
 **Can I use it with a tool other than Claude Code?**
 No, it is built on Claude Code hooks, skills and plugins.

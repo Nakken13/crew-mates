@@ -32,8 +32,9 @@ Knowing this helps you judge a report (and the plugin itself):
 - **The optional dashboard** (`/crew-dashboard`) is a local web server bound to
   `127.0.0.1`; it has no authentication, so do not expose its port.
 - **TypeScript mods** run in Claude Code's sandboxed mod runtime and only use
-  the declared `$` API (file reads/writes, env reads, UI). They make zero LLM
-  calls.
+  the declared `$` API (file reads/writes, env reads, UI). They make no LLM
+  call of their own. `/crew-auto`, off until typed, runs `/clear` and
+  `/crew-start` in your session, which starts normal turns.
 
 ## Hardening tips
 
