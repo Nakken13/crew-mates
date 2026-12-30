@@ -557,16 +557,23 @@ def test_without_git(world, tmp_path_factory, v190, template_project):
     diagnosis = world.tool("doctor")
     assert diagnosis["git"] is None and any("Git not found" in p for p in diagnosis["problems"])
     result = _lifecycle(world)
-    old = _world(tmp_path_factory.mktemp("old"), v190 / "scripts", template_project)
-    _hide_git(old)
-    _same_as_190(result, _lifecycle(old))
+    old_world = _world(tmp_path_factory.mktemp("old"), v190 / "scripts", template_project)
+    _hide_git(old_world)
+    old = _lifecycle(old_world)
+    # 1.9.0 answered nothing to `start` and kept the lock, which then stopped the other session
+    assert old["start"] is None and old["locks"] and old["guard"][0] == 2 and old["codes"][1:3] == [0, 1]
+    assert not result["start"]["ok"] and result["refused"] == result["start"]
+    assert result["locks"] == {} and result["guard"] == [0, "", ""] and result["codes"] == [0, 1, 1, *old["codes"][3:]]
+    _same_as_190(result, {step: seen for step, seen in old.items() if step not in ("start", "refused", "locks", "guard", "codes")})
     assert result["pre"]["reasons"] == ["no-git: diff unavailable, standard floor"]
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="defect 3 of docs/v2/e2e-results.md: already in 1.9.0")
 def test_a_start_refused_for_want_of_git_says_so_and_keeps_no_lock(world):
     _hide_git(world)
-    assert world.hook("start", TASK) is not None and world.locks() == {}
+    answer = world.hook("start", TASK)
+    assert not answer["ok"] and "Git not found: install it or add it to PATH" in answer["reason"]
+    assert world.locks() == {} and world.codes == [1]
+    assert (world.root / "crew" / "TODO" / f"{TASK}.md").is_file()
 
 
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can write anywhere")

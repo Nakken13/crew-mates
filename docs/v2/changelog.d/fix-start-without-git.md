@@ -1,0 +1,2 @@
+- **Fix: `start` answers when Git is missing or too slow** — without Git in PATH it printed nothing, exited 0 and kept the task locked for 6 hours. It is now refused with the reason (`ok: false`, exit 1) and the lock is released. Same answer when `git worktree add` or `git mv` is stopped after two minutes.
+- **Fix: `start` refuses a worktree that Git did not finish creating** — it was reused with its files missing, and a commit there recorded them as deleted. The answer gives the command that removes it.

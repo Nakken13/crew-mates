@@ -3562,7 +3562,7 @@ def _git_run(cwd, *args):
         r = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                            errors="replace", stdin=subprocess.DEVNULL, timeout=120)
     except Exception as e:
-        return 1, "", str(e)
+        return 1, "", str(e) if shutil.which("git") else "Git not found: install it or add it to PATH"
     return r.returncode, r.stdout.strip(), r.stderr.strip()
 
 
@@ -3677,20 +3677,25 @@ def _ensure_worktree(wt_rel, branch):
     one off main/master). Returns (path, reused, branch_created, error)."""
     found = _worktree_for_branch(branch)
     if found:
-        return found, True, False, None
+        code, index, _ = _git_run(found, "rev-parse", "--git-path", "index")
+        if code or (pathlib.Path(found) / index).is_file():
+            return found, True, False, None
+        # written last: without it, a commit would record every file as deleted
+        return None, False, False, (f"{found} is incomplete: Git is still creating this worktree, or was stopped before the end. "
+                                    f'If no Git command is running and you have no work there: git worktree remove -f -f "{found}", '
+                                    "then start again")
     path = (MAIN_ROOT / wt_rel).resolve()
     _git_out("worktree", "prune")  # drops entries whose directory is gone, so the branch is free again
 
     def has(ref):
         return _git_out("rev-parse", "--verify", "--quiet", f"refs/heads/{ref}") is not None
     created = not has(branch)
-    cmd = ["git", "worktree", "add", str(path), branch]
+    args = [str(path), branch]
     if created:
-        cmd = ["git", "worktree", "add", "-b", branch, str(path), next((b for b in ("main", "master") if has(b)), "main")]
-    r = subprocess.run(cmd, cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       stdin=subprocess.DEVNULL, timeout=120)
-    if r.returncode != 0:
-        return None, False, False, "git worktree add failed: " + (r.stderr.strip() or r.stdout.strip())[:300]
+        args = ["-b", branch, str(path), next((b for b in ("main", "master") if has(b)), "main")]
+    code, out, err = _git_run(ROOT, "worktree", "add", *args)
+    if code:  # nothing is undone: what is there may be complete, or the worktree of a parallel start
+        return None, False, False, "git worktree add failed: " + (err or out)[:300]
     return path.as_posix(), False, created, None
 
 
@@ -3707,9 +3712,8 @@ def _move_task_file(slug, worktree):
             if (wt / rel_dst).is_file():
                 return None
             if (wt / rel_src).is_file() and _git_tracked(rel_src, worktree):
-                r = subprocess.run(["git", "mv", rel_src, rel_dst], cwd=worktree, capture_output=True,
-                                   text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=60)
-                return None if r.returncode == 0 else "git mv failed: " + (r.stderr.strip() or r.stdout.strip())[:300]
+                code, out, err = _git_run(worktree, "mv", rel_src, rel_dst)
+                return "git mv failed: " + (err or out)[:300] if code else None
         dst.parent.mkdir(parents=True, exist_ok=True)
         os.replace(str(src), str(dst))
     except OSError as e:
@@ -3740,9 +3744,9 @@ def _drop_lock(slug, session_id):
 def _remove_worktree(worktree, branch=None):
     """Undo of a worktree created by `start_task`; `branch` only for a branch that call created (a
     pre-existing one keeps its commits)."""
-    for cmd in (["worktree", "remove", "--force", worktree], ["branch", "-D", branch] if branch else None):
-        if cmd:
-            subprocess.run(["git", *cmd], cwd=str(ROOT), capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    _git_run(ROOT, "worktree", "remove", "--force", worktree)
+    if branch:
+        _git_run(ROOT, "branch", "-D", branch)
 
 
 def _start_route(slug, session_id, worktree):

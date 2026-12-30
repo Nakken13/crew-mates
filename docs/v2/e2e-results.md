@@ -22,7 +22,7 @@ the start of a session, `PreCompact`, and shell commands read by the guard.
 | No `crewlib` | the package is not copied | risk: "size rules only" |
 | Corrupt store | database overwritten with text | `doctor` lists it; the file is set aside and a new one is made |
 | No FTS5 | SQLite refuses the module | `doctor`: not available; `context` still finds the file |
-| No Git | empty `PATH` | `doctor`: Git not found; but `start` says nothing (defect 3) |
+| No Git | empty `PATH` | `doctor`: Git not found; `start` is refused and says why (it said nothing: defect 3, fixed since) |
 | Read-only `crew/.local/` | folder and files on Linux, files only on Windows | report: unavailable |
 | Unknown transcript format | lines of another shape | no figure is shown |
 | Settings off | `output_digest`, `context_manifest`, `telemetry` | `doctor`: off; nothing is read. `review_floor` has no `off` |
@@ -33,13 +33,13 @@ which no command deletes.
 
 ## 2. Defects found
 
-Defects 1, 2 and 4 are fixed since. The other one has a task and a test marked `xfail(strict=True)`: the test suite fails as soon as the defect is gone and the mark is not.
+All are fixed since, each with its test.
 
 | # | Defect | In 1.9.0 | Task |
 |---|---|---|---|
 | 1 | Without `crewlib`, a shell command (`rm`, `mv`, `>`) may touch a zone locked by another session. `Edit` and `Write` are still blocked. | no: **regression** | `fix-guard-without-crewlib` (fixed) |
 | 2 | `/crew-update` after a seeding replaces the project's `CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and `check_placeholders.py` with those of the crew-mates repository. **Loss of text** if they are not in Git. | yes | `fix-update-overwrites-project-docs` (fixed) |
-| 3 | `start` without Git prints nothing, exits 0 and keeps the lock. | yes | `fix-start-without-git` |
+| 3 | `start` without Git prints nothing, exits 0 and keeps the lock. | yes | `fix-start-without-git` (fixed) |
 | 4 | A command that only quotes `crew-resume:<task>.md` locks that task, even if it does not exist. New in V2: the event log keeps it, and the efficiency report shows it. | lock only | `fix-resume-marker-ghost-task` (fixed; quoting the marker of a task in progress or paused still claims it) |
 
 ## 3. Figures

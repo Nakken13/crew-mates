@@ -3721,6 +3721,67 @@ def test_start_move_failure_rolls_back_lock_claim_and_new_worktree(startrepo, mo
     assert (dirs["TODO"] / "a1.md").exists()
 
 
+def test_start_undoes_everything_when_the_move_takes_too_long(startrepo, monkeypatch):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    run = subprocess.run
+
+    def slow(cmd, **options):
+        done = run(cmd, **options)  # stopped too late to have done nothing
+        if cmd[:2] == ["git", "mv"]:
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return done
+    monkeypatch.setattr(subprocess, "run", slow)
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and "timed out" in r["reason"] and _locked_tasks(ctx) == {}
+    assert _git(root, "worktree", "list").stdout.count("\n") == 1 and not _git(root, "branch", "--list", "crew/*").stdout
+    assert (dirs["TODO"] / "a1.md").is_file()
+
+
+@pytest.mark.parametrize("cause", ["git too slow", "failing hook", "parallel start"])
+def test_a_worktree_add_that_fails_leaves_the_worktree_to_the_next_start(startrepo, monkeypatch, cause):
+    """Nothing tells whose worktree it is: never removed."""
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    if cause == "failing hook":  # Git then fails with everything done
+        hook = root / ".git" / "hooks" / "post-checkout"
+        hook.parent.mkdir(exist_ok=True)
+        hook.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8", newline="\n")
+        hook.chmod(0o755)
+    work, run = root.parent / f"{root.name}-batch-a" / "work.txt", subprocess.run
+
+    def add(cmd, **options):
+        if cmd[:3] != ["git", "worktree", "add"]:
+            return run(cmd, **options)
+        done = run(cmd, **options)
+        work.write_text("not committed", encoding="utf-8")
+        if cause == "git too slow":
+            raise subprocess.TimeoutExpired(cmd, 120)
+        return run(cmd, **options) if cause == "parallel start" else done
+    monkeypatch.setattr(subprocess, "run", add)
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and "git worktree add failed" in r["reason"] and _locked_tasks(ctx) == {}
+    assert work.read_text(encoding="utf-8") == "not committed"
+    r = h.start_task("a1.md", "S1")
+    assert r["ok"] and r["worktree_reused"] and work.is_file()
+
+
+def test_start_refuses_a_worktree_that_git_did_not_finish(startrepo):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "seed")
+    folder = root.parent / f"{root.name}-batch-a"
+    _git(root, "worktree", "add", "-q", "--no-checkout", "-b", "crew/batch-a", str(folder))  # no index: stopped halfway
+    r = h.start_task("a1.md", "S1")
+    assert not r["ok"] and f'git worktree remove -f -f "{folder.as_posix()}"' in r["reason"]
+    assert _locked_tasks(ctx) == {} and (dirs["TODO"] / "a1.md").is_file() and folder.is_dir()
+    _git(root, "worktree", "remove", "-f", "-f", str(folder))
+    assert h.start_task("a1.md", "S1")["ok"] and (folder / "crew" / "CURRENT_TASKS" / "a1.md").is_file()
+
+
 def test_start_rollback_keeps_a_branch_that_predates_the_call(startrepo, monkeypatch):
     root, dirs, ctx = startrepo
     _git(root, "branch", "crew/batch-a")  # unmerged batch work living on a branch with no worktree
