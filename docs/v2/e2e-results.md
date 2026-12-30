@@ -9,7 +9,7 @@ Tests: `scripts/dev/test_v2_e2e.py`. No model was called.
 |---|---|
 | Whole flow: new task, start in a worktree, brief, checkpoint fresh then stale, pre-closure at R2 and R4, closure, merge, knowledge given to the next task, efficiency report | passes |
 | Two sessions at once: four starts for two tasks, checkpoints, usage import and heavy lock together, zones guarded | passes |
-| Upgrade from 1.9.0 in the plugin layout, a manual clone, and a clone with French names: `crew/`, code and `docs/` identical byte for byte (root files too with the plugin), work resumed and closed, then 1.9.0 run again on the result | passes, but **in both clone layouts the documents at the root are overwritten** (defect 2) |
+| Upgrade from 1.9.0 in the plugin layout, a manual clone, and a clone with French names: `crew/`, code and `docs/` identical byte for byte (root files too), work resumed and closed, then 1.9.0 run again on the result | passes; in both clone layouts the documents at the root were overwritten (defect 2, fixed since) |
 | Degraded modes, table below | start and closure as in 1.9.0; one regression found in the guard (defect 1, fixed since) |
 | Uninstall: `crew/` stays plain text; `store purge --yes` removes `crew/.local/` | passes, see the limit below |
 
@@ -33,12 +33,12 @@ which no command deletes.
 
 ## 2. Defects found
 
-Defect 1 is fixed since. Each of the others has a task and a test marked `xfail(strict=True)`: the test suite fails as soon as the defect is gone and the mark is not.
+Defects 1 and 2 are fixed since. Each of the others has a task and a test marked `xfail(strict=True)`: the test suite fails as soon as the defect is gone and the mark is not.
 
 | # | Defect | In 1.9.0 | Task |
 |---|---|---|---|
 | 1 | Without `crewlib`, a shell command (`rm`, `mv`, `>`) may touch a zone locked by another session. `Edit` and `Write` are still blocked. | no: **regression** | `fix-guard-without-crewlib` (fixed) |
-| 2 | `/crew-update` after a seeding replaces the project's `CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and `check_placeholders.py` with those of the crew-mates repository. **Loss of text** if they are not in Git. | yes | `fix-update-overwrites-project-docs` |
+| 2 | `/crew-update` after a seeding replaces the project's `CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and `check_placeholders.py` with those of the crew-mates repository. **Loss of text** if they are not in Git. | yes | `fix-update-overwrites-project-docs` (fixed) |
 | 3 | `start` without Git prints nothing, exits 0 and keeps the lock. | yes | `fix-start-without-git` |
 | 4 | A command that only quotes `crew-resume:<task>.md` locks that task, even if it does not exist. New in V2: the event log keeps it, and the efficiency report shows it. | lock only | `fix-resume-marker-ghost-task` |
 

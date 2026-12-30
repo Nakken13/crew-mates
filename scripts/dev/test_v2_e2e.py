@@ -325,8 +325,7 @@ def test_a_command_that_only_quotes_the_resume_marker_claims_nothing(world):
 
 # --- upgrade from 1.9.0 ---------------------------------------------------------------------------
 
-# Defect 2: an update after a seeding overwrites these. Once it is fixed, the upgrade test must stop expecting it.
-OVERWRITTEN = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "PRODUCT.md", "SECURITY.md", "check_placeholders.py")
+DOCUMENTS = ("AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "PRODUCT.md", "SECURITY.md", "check_placeholders.py")
 
 
 def _user_data(root):
@@ -380,7 +379,7 @@ def test_upgrade_of_a_project_made_by_1_9_0(tmp_path, v190, layout):
     assert done.returncode == 0, done.stderr
     after = _user_data(old.root)
     assert set(after) == set(before)
-    assert {rel for rel in before if after[rel] != before[rel]} == (set(OVERWRITTEN) if clone else set())
+    assert [rel for rel in before if after[rel] != before[rel]] == []
 
     new = World(base, old.root / "crew" if clone else REPO / "scripts")
     if clone:
@@ -404,20 +403,21 @@ def test_upgrade_of_a_project_made_by_1_9_0(tmp_path, v190, layout):
     assert new.locks() == {"session-b": ["write-guide.md"]}
     assert new.tool("events", "intervals")["ok"]
 
-    # The way back: 1.9.0 still works on what the new engine wrote
+    # The way back: 1.9.0 still works on what the new engine wrote, and its own update leaves the documents alone
     back = World(base, v190 / "scripts")
     assert back.hook("start", "write-guide", session="session-b")["ok"]
     assert back.event("Stop", "session-b").stdout == "" and back.locks() == {"session-b": ["write-guide.md"]}
+    _must(_run(back.command("crew_update.py", "--project", back.root, "--source", v190, "--apply"), back.root, back.env))
+    assert [name for name in DOCUMENTS if (old.root / name).read_bytes() != before[name]] == []
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="defect 2 of docs/v2/e2e-results.md: already in 1.9.0")
 def test_an_update_after_seeding_keeps_the_documents_of_the_project(world):
-    texts = {name: f"# My project\nMy own {name}\n" for name in OVERWRITTEN}
+    texts = {name: f"# My project\nMy own {name}\n" for name in DOCUMENTS}
     for name, text in texts.items():
         _write(world.root / name, text)
     for step in (["--seed"], ["--source", REPO, "--apply"]):
         _must(_run(world.command("crew_update.py", "--project", world.root, "--source-version", VERSION, *step), world.root, world.env))
-    assert {name: (world.root / name).read_text(encoding="utf-8") for name in OVERWRITTEN} == texts
+    assert {name: (world.root / name).read_text(encoding="utf-8") for name in DOCUMENTS} == texts
 
 
 # --- degraded modes -------------------------------------------------------------------------------

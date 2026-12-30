@@ -35,10 +35,28 @@ never replaces a file without explicit confirmation.
    - **Absent** → `"plugin"`: do NOT try to sync skills/agents/hooks (they
      already run from the installed plugin and update through
      `/plugin update crew-mates` — say so explicitly to the user). Only the
-     `ENGINE_FILES_COMMON` files are checked.
+     `PROJECT_DOCUMENTS` and `ENGINE_FILES_COMMON` files are checked.
    - `plan()`/`--project` work in both cases with no manual intervention; only
      ask the user if the final report shows an unexpected result (e.g.
      `removed` on all of `ENGINE_FILES_LEGACY` while the project looked legacy).
+
+## Documents of the project
+
+`CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and
+`check_placeholders.py` (`PROJECT_DOCUMENTS`) belong to the project once
+`/crew-init` has handed them over. They are compared with `<source>/template/`,
+never with the files at the root of the source, which describe crew-mates itself.
+- Present and different → always `conflict`, seeded or not, whatever
+  `SCAFFOLD_VERSION.json` says: `--apply` never writes over them. A filled-in
+  document always differs from its template: it is normal, not something to
+  resolve. Point out only what the template adds and the project could use (often
+  the routing in `CLAUDE.md`), to be merged by hand if the user wants it.
+- Missing → `new`, created from the template: tell the user to fill in its
+  `<...>` placeholders (`python check_placeholders.py` lists them). If the project
+  removed it on purpose (ask), delete it again after the apply.
+
+In the steps below, what is said of a `conflict` to show, resolve or offer again
+is about engine files, not about these documents.
 
 ## Seeding (legacy project with no history)
 
@@ -56,7 +74,8 @@ never replaces a file without explicit confirmation.
    refuses to overwrite an already recorded `SCAFFOLD_VERSION.json` (raises an
    error) — only pass `force=True` / `--force` if the user explicitly asks to
    re-seed the baseline on purpose (e.g. after a massive manual conflict
-   resolution to be frozen as the new starting point).
+   resolution to be frozen as the new starting point). Seeding covers engine
+   files only, never the documents of the project.
 
 ## Source resolution
 
@@ -93,7 +112,7 @@ the skills point to `crew/CLAUDE_CONTEXT/LIFECYCLE.md` (`§ Batching`, `§ Task 
 `§ Segmented AGENTS.md guides`, `§ 2bis`), an engine file added by `/crew-update`; the old
 long `CLAUDE.md` stays valid (those sections are in it too).
 
-- `apply` → no risk; `conflict` (customized) → **never touched by default**, the
+- An existing `CLAUDE.md` is **never touched** (§ Documents of the project), the
   report only flags "slimmed version available". Migration **only on explicit
   request**.
 - If migration is requested (**manual** flow, `crew_update.py` has no dedicated
@@ -233,6 +252,7 @@ only when the user asks:
   on confirmation, if missing).
 - Never modifies an existing `crew/CLAUDE_CONTEXT/CREW_CONFIG.md` (created once,
   disabled by default, if missing).
+- Never overwrites a document of the project (`PROJECT_DOCUMENTS`), seeded or not.
 - Never overwrites a `conflict` file without explicit confirmation — prefers
   leaving a stale file over losing a user customization.
 - Never silently bumps the version on a partial apply without flagging it in the

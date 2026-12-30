@@ -59,8 +59,10 @@ def source_root(tmp_path):
     src = tmp_path / "source"
     (src / "crew").mkdir(parents=True)
     (src / ".claude" / "skills" / "crew-init").mkdir(parents=True)
-    (src / "CLAUDE.md").write_text("claude v2\n", encoding="utf-8")
-    (src / "check_placeholders.py").write_text("print('v2')\n", encoding="utf-8")
+    (src / "template").mkdir()
+    for name, text in (("CLAUDE.md", "claude v2\n"), ("check_placeholders.py", "print('v2')\n")):
+        (src / name).write_text("about crew-mates itself\n", encoding="utf-8")
+        (src / "template" / name).write_text(text, encoding="utf-8")
     (src / "crew" / "crew_hook.py").write_text("hook v2\n", encoding="utf-8")
     (src / ".claude" / "skills" / "crew-init" / "SKILL.md").write_text("skill v2\n", encoding="utf-8")
     return src
@@ -82,8 +84,9 @@ def project_root(tmp_path):
     return proj
 
 
-WHITELIST = ["CLAUDE.md", "check_placeholders.py", "crew/crew_hook.py",
-             ".claude/skills/crew-init/SKILL.md"]
+SKILL = ".claude/skills/crew-init/SKILL.md"
+ENGINE = ["crew/crew_hook.py", SKILL]
+WHITELIST = ["CLAUDE.md", "check_placeholders.py", *ENGINE]
 
 
 # --- plan() / apply(): user data is never touched --------------------------
@@ -110,8 +113,8 @@ def test_plan_flags_apply_once_recorded_hash_matches_current_local_content(proje
     decisions = u.plan(project_root, source_root, WHITELIST)
     statuses = {d["path"]: d["status"] for d in decisions}
     assert statuses == {
-        "CLAUDE.md": "apply",
-        "check_placeholders.py": "apply",
+        "CLAUDE.md": "conflict",
+        "check_placeholders.py": "conflict",
         "crew/crew_hook.py": "apply",
         ".claude/skills/crew-init/SKILL.md": "apply",
     }
@@ -120,30 +123,26 @@ def test_plan_flags_apply_once_recorded_hash_matches_current_local_content(proje
 def test_plan_flags_conflict_when_user_edited_file_after_last_recorded_write(project_root, source_root):
     recorded = u.seed(project_root, WHITELIST, "1.0.0")["files"]
 
-    # The user customizes CLAUDE.md afterwards.
-    (project_root / "CLAUDE.md").write_text("claude v1 + notes perso\n", encoding="utf-8")
+    # The user customizes an engine file afterwards.
+    (project_root / SKILL).write_text("skill v1 + notes perso\n", encoding="utf-8")
 
     decisions = u.plan(project_root, source_root, WHITELIST)
     statuses = {d["path"]: d["status"] for d in decisions}
-    assert statuses["CLAUDE.md"] == "conflict"
-    assert statuses["check_placeholders.py"] == "apply"
+    assert statuses[SKILL] == "conflict"
+    assert statuses["crew/crew_hook.py"] == "apply"
 
 
 def test_apply_writes_only_apply_and_new_files_and_skips_conflicts(project_root, source_root):
     recorded = u.seed(project_root, WHITELIST, "1.0.0")["files"]
-    (project_root / "CLAUDE.md").write_text("claude v1 + notes perso\n", encoding="utf-8")
+    (project_root / SKILL).write_text("skill v1 + notes perso\n", encoding="utf-8")
 
     decisions = u.plan(project_root, source_root, WHITELIST)
     applied = u.apply(project_root, source_root, decisions)
 
-    assert sorted(applied) == sorted([
-        "check_placeholders.py", "crew/crew_hook.py",
-        ".claude/skills/crew-init/SKILL.md",
-    ])
+    assert applied == ["crew/crew_hook.py"]
     # The conflicting file is never overwritten.
-    assert (project_root / "CLAUDE.md").read_text(encoding="utf-8") == "claude v1 + notes perso\n"
+    assert (project_root / SKILL).read_text(encoding="utf-8") == "skill v1 + notes perso\n"
     # "apply" files do receive the source content.
-    assert (project_root / "check_placeholders.py").read_text(encoding="utf-8") == "print('v2')\n"
     assert (project_root / "crew" / "crew_hook.py").read_text(encoding="utf-8") == "hook v2\n"
 
 
@@ -190,7 +189,7 @@ def test_apply_creates_new_engine_file_absent_locally(project_root, source_root)
 
 def test_record_version_stores_new_hashes_only_for_applied_files(project_root, source_root):
     recorded = u.seed(project_root, WHITELIST, "1.0.0")["files"]
-    (project_root / "CLAUDE.md").write_text("claude v1 + notes perso\n", encoding="utf-8")
+    (project_root / SKILL).write_text("skill v1 + notes perso\n", encoding="utf-8")
 
     decisions = u.plan(project_root, source_root, WHITELIST)
     u.apply(project_root, source_root, decisions)
@@ -200,7 +199,7 @@ def test_record_version_stores_new_hashes_only_for_applied_files(project_root, s
     # Applied file -> source hash recorded.
     assert data["files"]["crew/crew_hook.py"] == u.hash_file(source_root / "crew/crew_hook.py")
     # Conflicting file -> recorded hash unchanged (not the source one).
-    assert data["files"]["CLAUDE.md"] == recorded["CLAUDE.md"]
+    assert data["files"][SKILL] == recorded[SKILL]
 
     on_disk = json.loads((project_root / "crew" / "CLAUDE_CONTEXT" / "SCAFFOLD_VERSION.json").read_text(encoding="utf-8"))
     assert on_disk == data
@@ -220,7 +219,7 @@ def test_seed_records_current_local_content_as_trusted_baseline(project_root):
     data = u.seed(project_root, WHITELIST, "1.0.0")
 
     assert data["version"] == "1.0.0"
-    assert data["files"] == {rel: u.hash_file(project_root / rel) for rel in WHITELIST}
+    assert data["files"] == {rel: u.hash_file(project_root / rel) for rel in ENGINE}
     on_disk = json.loads((project_root / "crew" / "CLAUDE_CONTEXT" / "SCAFFOLD_VERSION.json").read_text(encoding="utf-8"))
     assert on_disk == data
 
@@ -235,12 +234,12 @@ def test_plan_flags_apply_after_seeding_when_source_has_since_changed(project_ro
 
     decisions = u.plan(project_root, source_root, WHITELIST)
     statuses = {d["path"]: d["status"] for d in decisions}
-    # Nothing was customized since the seed -> any diff with the source
+    # No engine file was customized since the seed -> any diff with the source
     # comes out as apply, not conflict (this is the problem found in review:
     # without seed, the first run classifies everything as conflict).
     assert statuses == {
-        "CLAUDE.md": "apply",
-        "check_placeholders.py": "apply",
+        "CLAUDE.md": "conflict",
+        "check_placeholders.py": "conflict",
         "crew/crew_hook.py": "apply",
         ".claude/skills/crew-init/SKILL.md": "apply",
     }
@@ -264,6 +263,49 @@ def test_seed_overwrites_when_force_is_true(project_root):
     data = u.seed(project_root, WHITELIST, "2.0.0", force=True)
     assert data["version"] == "2.0.0"
     assert u.load_scaffold_version(project_root)["version"] == "2.0.0"
+
+
+# --- documents of the project: compared with template/, never overwritten ---
+
+@pytest.mark.parametrize("prepare", [lambda root: None, lambda root: u.seed(root, WHITELIST, "1.0.0"),
+                                     lambda root: _record(root, WHITELIST)],  # 1.9.0 recorded the documents too
+                         ids=["not seeded", "seeded", "seeded by 1.9.0"])
+def test_a_document_of_the_project_is_never_overwritten(project_root, source_root, prepare):
+    prepare(project_root)
+    decisions = u.plan(project_root, source_root, WHITELIST)
+    applied = u.apply(project_root, source_root, decisions)
+    assert not set(applied) & set(u.PROJECT_DOCUMENTS)
+    assert (project_root / "CLAUDE.md").read_text(encoding="utf-8") == "claude v1\n"
+    assert (project_root / "check_placeholders.py").read_text(encoding="utf-8") == "print('v1')\n"
+    # 1.9.0 overwrites a file whose recorded hash is that of the project: it must not find one here.
+    recorded = u.record_version(project_root, "2.0.0", decisions)["files"]
+    assert not set(recorded) & set(u.PROJECT_DOCUMENTS)
+
+
+def test_a_missing_document_is_created_from_the_template(project_root, source_root):
+    (project_root / "CLAUDE.md").unlink()
+    decisions = u.plan(project_root, source_root, ["CLAUDE.md"])
+    assert decisions[0]["status"] == "new"
+    assert u.apply(project_root, source_root, decisions) == ["CLAUDE.md"]
+    assert (project_root / "CLAUDE.md").read_text(encoding="utf-8") == "claude v2\n"
+    # It is the project's from now on: no hash is recorded that would give the right to replace it.
+    assert u.record_version(project_root, "2.0.0", decisions)["files"] == {}
+
+
+def test_a_source_without_template_never_offers_its_own_documents(project_root, source_root):
+    shutil.rmtree(source_root / "template")
+    (project_root / "CLAUDE.md").unlink()
+    decisions = u.plan(project_root, source_root, WHITELIST)
+    statuses = {d["path"]: d["status"] for d in decisions}
+    assert statuses["CLAUDE.md"] == "absent" and statuses["check_placeholders.py"] == "removed"
+    report = u.render_report(project_root, source_root, decisions)
+    assert "- `check_placeholders.py` (document of the project: never overwritten)" in report
+
+
+def test_every_document_has_a_template():
+    template = pathlib.Path(__file__).resolve().parents[1] / "template"
+    assert set(u.PROJECT_DOCUMENTS) <= set(u.engine_whitelist("plugin", template))
+    assert [rel for rel in u.PROJECT_DOCUMENTS if not (template / rel).is_file()] == []
 
 
 # --- detect_mode(): legacy (skills/agents copied locally) vs plugin --------
@@ -1135,13 +1177,14 @@ def test_render_report_groups_statuses_and_diffs_conflicts(project_root, source_
 
     assert "## Conflict (1)" in md and "## Apply (2)" in md and "## New (1)" in md
     assert "1 up to date" in md
+    assert "- `CLAUDE.md` (document of the project: never overwritten)" in md
     assert "-claude v1 + notes perso" in md and "+claude v2" in md   # local -> source diff
     assert "crew/new_file.py" in md
     assert "```diff" in md
 
 
 def test_render_report_truncates_long_diffs(project_root, source_root):
-    (source_root / "CLAUDE.md").write_text("".join(f"line {i}\n" for i in range(500)), encoding="utf-8")
+    (source_root / "template" / "CLAUDE.md").write_text("".join(f"line {i}\n" for i in range(500)), encoding="utf-8")
     decisions = u.plan(project_root, source_root, ["CLAUDE.md"])
     md = u.render_report(project_root, source_root, decisions, max_diff_lines=20)
     assert "truncated" in md
@@ -1178,7 +1221,7 @@ def test_report_cli_prints_markdown_and_writes_nothing(project_root, source_root
 
 
 def test_render_report_notes_line_ending_only_difference(project_root, source_root):
-    (source_root / "CLAUDE.md").write_bytes(b"claude v2\n")
+    (source_root / "template" / "CLAUDE.md").write_bytes(b"claude v2\n")
     (project_root / "CLAUDE.md").write_bytes(b"claude v2\r\n")
     decisions = u.plan(project_root, source_root, ["CLAUDE.md"])
     md = u.render_report(project_root, source_root, decisions)

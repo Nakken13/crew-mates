@@ -431,7 +431,7 @@ Then restart Claude Code and run `/crew-update` in each project. `/crew-update` 
 | `up_to_date` | Nothing to do. |
 | `new` | Added upstream, missing locally: created. |
 | `apply` | Unchanged locally since the last update: safe to refresh. |
-| `conflict` | You edited it: shown as a diff, never overwritten without your say-so. |
+| `conflict` | You edited it, or it is one of your documents (`CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`…): shown as a diff, never overwritten without your say-so. |
 
 > [!NOTE]
 > Updates are detected by the `version` field of `.claude-plugin/plugin.json`. If it was not bumped, the command answers "already at the latest version" even though new commits exist. The in-session `/plugin update crew-mates` may only open the plugin list; the terminal commands are the reliable way.
@@ -477,7 +477,7 @@ The plugin was renamed `crew-mates` (the `claude-` prefix is reserved). Every `/
 /plugin install crew-mates@crew-mates
 ```
 
-Then run `/crew-update` in each project. **Your project files are safe:** the `/plugin` commands only touch the plugin cache, `/crew-update` never writes your data, and customized engine files (`PRODUCT.md`, `CLAUDE.md`, `AGENTS.md`…) are reported as `conflict` and never overwritten without your confirmation. Read the dry-run plan before confirming, keep your version for every `conflict`, and answer **no** if asked to "seed" the baseline on a project whose files you edited by hand.
+Then run `/crew-update` in each project. **Your project files are safe:** the `/plugin` commands only touch the plugin cache, `/crew-update` never writes your data, your documents (`PRODUCT.md`, `CLAUDE.md`, `AGENTS.md`…) are never overwritten, and customized engine files are reported as `conflict` and never overwritten without your confirmation. Read the dry-run plan before confirming, keep your version for every `conflict`, and answer **no** if asked to "seed" the baseline on a project whose files you edited by hand.
 
 </details>
 

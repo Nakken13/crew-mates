@@ -39,15 +39,22 @@ LOCAL_HOOK_RE = re.compile(r"(^|[\s\"'/\\=])crew[/\\]crew_hook\.py")
 
 SCAFFOLD_VERSION_REL = pathlib.Path("crew") / "CLAUDE_CONTEXT" / "SCAFFOLD_VERSION.json"
 
-# Engine files common to every project bootstrapped via crew-init, whatever
-# the install mode (plugin or manual clone).
-ENGINE_FILES_COMMON = [
+# Files that crew-init hands over to the project, which fills them in: created from template/
+# when missing, never overwritten. A recorded hash proves nothing for them: up to 1.9.0 a
+# seeding recorded the project's own text. At the root of the source, the files with these
+# names describe crew-mates itself.
+PROJECT_DOCUMENTS = [
     "CLAUDE.md",
     "AGENTS.md",
     "PRODUCT.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
     "check_placeholders.py",
+]
+
+# Engine files common to every project bootstrapped via crew-init, whatever
+# the install mode (plugin or manual clone).
+ENGINE_FILES_COMMON = [
     "crew/dashboard.bat",
     "crew/CLAUDE_CONTEXT/LIFECYCLE.md",
 ]
@@ -188,18 +195,22 @@ def save_scaffold_version(project_root, data):
 
 
 def plan(project_root, source_root, whitelist):
-    """Per-file decision over the allowlist, writing nothing."""
+    """Per-file decision over the allowlist, writing nothing. `source` is the path of the file
+    in the source, `dest` in the project."""
     project_root = pathlib.Path(project_root)
     source_root = pathlib.Path(source_root)
     recorded = load_scaffold_version(project_root).get("files", {})
     decisions = []
     for rel in whitelist:
         dest = project_path(project_root, rel)
+        document = rel in PROJECT_DOCUMENTS
+        source = f"template/{rel}" if document else rel
         local_hash = hash_file(project_root / dest)
-        source_hash = hash_file(source_root / rel)
-        recorded_hash = recorded.get(dest)
+        source_hash = hash_file(source_root / source)
+        recorded_hash = None if document else recorded.get(dest)
         decisions.append({
             "path": rel,
+            "source": source,
             "dest": dest,
             "status": classify(local_hash, recorded_hash, source_hash),
             "local_hash": local_hash,
@@ -232,11 +243,12 @@ def render_report(project_root, source_root, decisions, max_diff_lines=60):
             continue
         out += ["", f"## {title} ({len(items)})"]
         for d in items:
-            out.append(f"- `{d['path']}`")
+            owned = status != "new" and d["path"] in PROJECT_DOCUMENTS
+            out.append(f"- `{d['path']}`" + (" (document of the project: never overwritten)" if owned else ""))
             if status not in ("apply", "conflict"):
                 continue
             old = _lines(project_root / d.get("dest", d["path"]))
-            new = _lines(source_root / d["path"])
+            new = _lines(source_root / d["source"])
             if old is None or new is None:
                 out.append("  (binary or unreadable: no diff)")
                 continue
@@ -264,7 +276,7 @@ def apply(project_root, source_root, decisions):
         dest = d.get("dest", d["path"])
         dst = project_root / dest
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source_root / d["path"], dst)
+        shutil.copyfile(source_root / d["source"], dst)
         applied.append(dest)
     return applied
 
@@ -325,7 +337,8 @@ def seed(project_root, whitelist, version, force=False):
     known write". Without this seeding, the first plan() of a legacy project
     classifies every diverging file as "conflict" (no recorded_hash to prove
     the absence of customization) and /crew-update applies nothing
-    automatically on the first run.
+    automatically on the first run. The documents of the project
+    (PROJECT_DOCUMENTS) are left out: their text was never ours.
 
     Refuses to overwrite an already recorded history unless force=True:
     unlike record_version() which merges, seed() starts from a blank slate
@@ -343,7 +356,7 @@ def seed(project_root, whitelist, version, force=False):
     for rel in whitelist:
         dest = project_path(project_root, rel)
         h = hash_file(project_root / dest)
-        if h is not None:
+        if h is not None and rel not in PROJECT_DOCUMENTS:
             files[dest] = h
     data = {"version": version, "files": files}
     save_scaffold_version(project_root, data)
@@ -352,12 +365,14 @@ def seed(project_root, whitelist, version, force=False):
 
 def record_version(project_root, source_version, decisions):
     """Bumps the recorded version and the hash of the files actually applied
-    (conflicts keep their previously recorded hash)."""
+    (conflicts keep their previously recorded hash, documents of the project have none)."""
     data = load_scaffold_version(project_root)
     files = data.setdefault("files", {})
     for d in decisions:
         if d["status"] in ("apply", "new"):
             files[d.get("dest", d["path"])] = d["source_hash"]
+    for rel in PROJECT_DOCUMENTS:  # up to 1.9.0, a hash recorded here is the right to overwrite
+        files.pop(rel, None)
     data["version"] = source_version
     save_scaffold_version(project_root, data)
     return data
@@ -737,11 +752,11 @@ def migrate_names(project_root, apply=False):
 
 
 def engine_whitelist(mode, project_root, source_root=None):
-    """Engine files /crew-update syncs for a mode (see detect_mode()). In "migrate" the
-    skills/agents come from the plugin (only offered for removal, never re-synced) and the
+    """Files /crew-update looks at for a mode (see detect_mode()): the documents of the
+    project, then the engine files. In "migrate" the skills/agents come from the plugin (only offered for removal, never re-synced) and the
     local hook scripts are refreshed only where they already exist, never created; crewlib
     follows a local crew_hook.py, which imports it."""
-    whitelist = list(ENGINE_FILES_COMMON)
+    whitelist = PROJECT_DOCUMENTS + ENGINE_FILES_COMMON
     if mode == "legacy":
         whitelist += (ENGINE_FILES_LEGACY + crewlib_files(project_root, source_root)
                       + skill_reference_files(project_root, source_root)
