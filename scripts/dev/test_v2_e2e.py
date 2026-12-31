@@ -606,15 +606,15 @@ def test_unknown_transcript_format(world, reference):
 def test_every_setting_off(world, reference):
     path = world.root / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md"
     text = path.read_text(encoding="utf-8")
-    for key in ("output_digest", "context_manifest", "telemetry"):  # `review_floor` has no off: its default adds nothing
-        text, count = re.subn(rf"^{key} : \w+$", f"{key} : off", text, flags=re.MULTILINE)
-        assert count == 1
-    _write(path, text)
+    text, count = re.subn(r"^telemetry : \w+$", "telemetry : off", text, flags=re.MULTILINE)  # `review_floor` has no off
+    assert count == 1
+    _write(path, f"{text}\noutput_digest : off\ncontext_manifest : off\n")  # lines of an older project, without effect
     _commit(world.root, "settings")
     world.request((10, 20, 300, 40))
     _same_as_190(_lifecycle(world), reference)
-    features = world.tool("doctor")["features"]
-    assert {features[k] for k in ("usage figures", "context manifest", "output digest")} == {"off"}
+    doctor = world.tool("doctor")
+    assert doctor["features"]["usage figures"] == "off" and doctor["problems"] == []
+    assert {doctor["features"][k] for k in ("context manifest", "output digest")} == {"not in use (measured, not kept)"}
     assert world.tool("efficiency")["state"] == "off"
     tables = world.tool("store", "info")["tables"]
     assert not [name for name in tables if name.startswith("telemetry")]  # nothing was read

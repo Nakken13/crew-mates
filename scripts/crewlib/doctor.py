@@ -25,8 +25,6 @@ MIN_PYTHON = (3, 11)
 FEATURES = (
     ("review floor", "review_floor", "{engine}/crewlib/risk.py", False),
     ("usage figures", "telemetry", "{engine}/crewlib/telemetry.py", True),
-    ("context manifest", "context_manifest", "{engine}/crewlib/context.py", True),
-    ("output digest", "output_digest", "hooks/mods/output-digest.ts", False),
 )
 
 
@@ -90,7 +88,7 @@ def _duplicates(root):
 
 
 def features(settings, store_info, engine=ENGINE, claims=False):
-    """{name: "active", "off" or "unavailable (reason)"}."""
+    """{name: "active", "off", "unavailable (reason)" or "not in use (reason)"}."""
     found = {}
     for name, key, provider, needs_store in FEATURES:
         path = engine.parent / provider.format(engine=engine.name)
@@ -102,6 +100,7 @@ def features(settings, store_info, engine=ENGINE, claims=False):
             found[name] = f"unavailable (local store {store_info['state']})"
         else:
             found[name] = "active"
+    found.update({key.replace("_", " "): "not in use (measured, not kept)" for key in config.NOT_KEPT})
     found["remote claims"] = "active" if claims else "off"
     return found
 
@@ -134,7 +133,7 @@ def diagnose(task=None):
         "fts5": attempt("FTS5", _has_fts5, False),
         "store": _store_info(),
         "duplicates": attempt("double loading", lambda: _duplicates(root)),
-        "settings": settings,
+        "settings": {key: setting for key, setting in settings.items() if key not in config.NOT_KEPT},
     }
     out["features"] = features(settings, out["store"], claims=attempt("remote claims", lambda: crewlib._hook().claims_enabled(), False))
     if sys.version_info < MIN_PYTHON:

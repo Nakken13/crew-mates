@@ -5,8 +5,9 @@
 claims settings. Precedence: line in the task file, project file, default. `/crew-update` never
 rewrites that file, so a missing key is normal and means the default. Read-only, never raises
 for what a file contains: a line with an unknown value counts as absent and gives a warning (shown by
-`doctor`). Exception: `telemetry`, a privacy setting, is off as soon as one line of the project file says so or has a typo,
-in this checkout or the main one, or if that file cannot be read.
+`doctor`; none for the `NOT_KEPT` keys). Exception: `telemetry`, a privacy setting, is off as soon as
+one line of the project file says so or has a typo, in this checkout or the main one, or if that file
+cannot be read.
 
     config.get("telemetry")                    # "on"
     config.get("review_floor", "my-task.md")   # the task's own line first
@@ -22,6 +23,9 @@ SETTINGS = {
     "context_manifest": ("auto", "off"),
     "telemetry": ("on", "off"),
 }
+# Features measured, then not kept (docs/v2/context-recall.md, docs/v2/spikes/output-digest-decision.md): nothing
+# reads these settings. Lines left in older projects are accepted without a warning, whatever their value.
+NOT_KEPT = ("context_manifest", "output_digest")
 SYNONYMS = {**dict.fromkeys(("true", "1", "yes", "oui"), "on"), **dict.fromkeys(("false", "0", "no", "non"), "off")}
 TASK_FOLDERS = ("CURRENT_TASKS", "TODO", "PAUSED")
 PROJECT_FILE = "CLAUDE_CONTEXT/CREW_CONFIG.md"
@@ -89,7 +93,7 @@ def resolve(task=None):
         for key, accepted in SETTINGS.items():
             written = lines.get(key, "").split("#")[0].strip()
             value = _value(written)
-            if not value:
+            if not value or key in NOT_KEPT:
                 continue
             if value not in accepted:
                 result = "taken as off" if key == "telemetry" else "ignored"

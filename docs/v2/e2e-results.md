@@ -25,7 +25,7 @@ the start of a session, `PreCompact`, and shell commands read by the guard.
 | No Git | empty `PATH` | `doctor`: Git not found; `start` is refused and says why (it said nothing: defect 3, fixed since) |
 | Read-only `crew/.local/` | folder and files on Linux, files only on Windows | report: unavailable |
 | Unknown transcript format | lines of another shape | no figure is shown |
-| Settings off | `output_digest`, `context_manifest`, `telemetry` | `doctor`: off; nothing is read. `review_floor` has no `off` |
+| Settings off | `output_digest`, `context_manifest`, `telemetry` | `doctor`: `telemetry` off, the two others not in use (not kept, so their lines have no effect); nothing is read. `review_floor` has no `off` |
 
 **Limit of the uninstall.** "Only versioned files stay" is not exactly true: `INDEX.md`, `BATCH_LOCKS.md`, `crew_lock.json` and `.task_state.json`
 stay in `crew/` outside Git, as they already did with 1.9.0. V2 adds none. `heavy run` leaves `~/.crew-mates/heavy.db` in the home folder,

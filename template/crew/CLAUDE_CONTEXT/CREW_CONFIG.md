@@ -32,17 +32,9 @@ checks: a change the engine judges risky keeps its deeper review:
 
 review_floor : quick
 
-Shorten long test and build outputs (`auto`, `off`):
-
-output_digest : auto
-
-Suggest the files a task probably needs when it starts (`auto`, `off`):
-
-context_manifest : auto
-
 Usage figures, kept on this machine in `crew/.local/` (`on`, `off`):
 
 telemetry : on
 
-Some of these features arrive in later versions. To see which are active here,
-and why one is not, ask Claude to run the engine's `crew_tools.py doctor`.
+To see which features are active here, and why one is not, ask Claude to run
+the engine's `crew_tools.py doctor`.

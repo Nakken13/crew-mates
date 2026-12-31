@@ -173,10 +173,10 @@ def test_an_unknown_key_is_a_bug_of_the_caller(project):
         config.get("reviewfloor")
 
 
-def test_the_template_documents_every_key_with_its_default():
+def test_the_template_documents_every_key_that_has_an_effect_with_its_default():
     template = CREW.parent / "template" / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md"
     lines = config.read_lines(template)
-    assert {key: lines.get(key) for key in DEFAULTS} == DEFAULTS
+    assert {key: lines.get(key) for key in DEFAULTS} == {**DEFAULTS, **dict.fromkeys(config.NOT_KEPT)}
 
 
 # --- doctor -----------------------------------------------------------------
@@ -234,8 +234,9 @@ def test_doctor_of_a_healthy_manual_clone(clone):
     assert out["git"].startswith("2.")
     assert out["settings"]["review_floor"] == {"value": "quick", "origin": "default"}
     assert out["settings"]["telemetry"] == {"value": "off", "origin": "project"}
-    assert out["features"]["usage figures"] == "off"
-    assert out["features"]["remote claims"] == "off"
+    assert out["features"] == {
+        "review floor": "active", "usage figures": "off", "remote claims": "off",
+        "context manifest": "not in use (measured, not kept)", "output digest": "not in use (measured, not kept)"}
     for text in ("review_floor", "quick (default)", "off (project)", "FTS5", "No problem found"):
         assert text in out["report"]
 
@@ -251,6 +252,18 @@ def test_an_unknown_value_is_one_problem_in_the_report(clone):
     assert out["settings"]["review_floor"]["value"] == "quick"
     assert len(out["problems"]) == 1
     assert out["problems"][0] in out["report"]
+
+
+def test_a_feature_that_was_not_kept_is_not_in_use_whatever_its_setting(clone):
+    """Even if the files that would provide them exist: `context.py` does, it is still a command."""
+    _write(clone / "hooks" / "mods" / "output-digest.ts", "")
+    _config(clone, "telemetry : off\noutput_digest : off\ncontext_manifest : on\n")  # an accepted value, an unknown one
+    out = _doctor(clone)
+    assert (clone / "crew" / "crewlib" / "context.py").is_file()
+    assert out["features"]["context manifest"] == out["features"]["output digest"] == "not in use (measured, not kept)"
+    assert out["report"].count("not in use (measured, not kept)") == 2
+    assert set(out["settings"]) == {"review_floor", "telemetry"}
+    assert out["problems"] == []
 
 
 def test_a_corrupt_store_is_left_as_is_and_named_with_a_command_that_repairs_it(clone):
@@ -382,13 +395,14 @@ def test_a_feature_that_is_not_shipped_is_unavailable(tmp_path):
 
 
 def test_a_shipped_feature_is_active_unless_turned_off(tmp_path):
-    files = ["scripts/crewlib/risk.py", "scripts/crewlib/telemetry.py", "scripts/crewlib/context.py", "hooks/mods/output-digest.ts"]
-    found = _features(tmp_path, files, output_digest="off")
-    assert found == {"review floor": "active", "usage figures": "active", "context manifest": "active", "output digest": "off", "remote claims": "off"}
+    files = ["scripts/crewlib/risk.py", "scripts/crewlib/telemetry.py"]
+    found = _features(tmp_path, files)
+    assert found["review floor"] == found["usage figures"] == "active"
+    assert _features(tmp_path, files, telemetry="off")["usage figures"] == "off"
 
 
 @pytest.mark.parametrize("state", ["corrupt", "newer", "unavailable"])
 def test_a_feature_that_needs_a_broken_store_is_unavailable(tmp_path, state):
-    found = _features(tmp_path, ["scripts/crewlib/telemetry.py", "hooks/mods/output-digest.ts"], state)
+    found = _features(tmp_path, ["scripts/crewlib/risk.py", "scripts/crewlib/telemetry.py"], state)
     assert found["usage figures"].startswith("unavailable (") and state in found["usage figures"]
-    assert found["output digest"] == "active"
+    assert found["review floor"] == "active"

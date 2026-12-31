@@ -513,8 +513,8 @@ Project settings, one `key : value` line each in `crew/CLAUDE_CONTEXT/CREW_CONFI
 |---|---|---|
 | `review_floor` | **`quick`** \| `standard` \| `deep` | Minimum depth of the review at closure. It only adds checks: a risky change keeps its deeper review. The same line in a task file wins for that task. |
 | `telemetry` | **`on`** \| `off` | Usage figures, kept on your machine. `off` stops collecting them, and `/crew-efficiency` says so. |
-| `context_manifest` | **`auto`** \| `off` | Suggested files at the start of a task. No effect in this version, even if `doctor` shows it as active: the feature was [not kept](./docs/v2/context-recall.md). |
-| `output_digest` | **`auto`** \| `off` | Shortened test and build outputs. No effect in this version: the feature was [not built](./docs/v2/spikes/output-digest-decision.md). |
+
+Older projects may also have `context_manifest` and `output_digest` lines. They have no effect and can be deleted: these features were measured and not kept ([suggested files](./docs/v2/context-recall.md), [shortened outputs](./docs/v2/spikes/output-digest-decision.md)).
 
 <br>
 
