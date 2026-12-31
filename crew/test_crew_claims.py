@@ -11,7 +11,7 @@ import pytest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import crew_hook as h
-from test_crew_hook import _git, _batch_md, _sec, _put
+from test_crew_hook import ALWAYS, _git, _batch_md, _sec, _put, refuse_accesses
 
 _DEV_EMAIL = {"A": "a@t.local", "B": "b@t.local"}
 
@@ -526,6 +526,31 @@ def test_closed_colleague_task_is_no_longer_counted(duo):
     assert r["people"] == []
     assert h.collab_cli(["status"])["ignored"] == 0
     assert h.load_ignored() == {"gone.md"}                       # kept on disk
+
+
+@pytest.mark.parametrize("times", [1, ALWAYS])
+def test_sync_never_erases_ignored_tasks_it_cannot_read(duo, monkeypatch, times):
+    h.ignore_cli(["add", "old.md", "--owner", "Eve"])
+    _todo(duo, "bob.md", "# T\nOwner: Bob\n")
+    refused = refuse_accesses(monkeypatch, "IGNORED_FILE")
+    refused["read"] = times
+    r = h.collab_cli(["sync"])
+    refused["read"] = 0
+    assert r["ok"] is (times == 1) and ("crew_ignored.json" in r.get("reason", "")) is (times > 1)
+    assert h.load_ignored() == ({"old.md", "bob.md"} if times == 1 else {"old.md"})
+
+
+def test_sync_reports_what_it_saved_even_if_the_list_cannot_be_read_again(duo, monkeypatch):
+    _todo(duo, "bob.md", "# T\nOwner: Bob\n")
+    write = h._write_ignored
+
+    def write_then_lose_access(store):
+        write(store)
+        monkeypatch.setattr(h, "_read_ignored", lambda: (_ for _ in ()).throw(h.IgnoredUnavailable()))
+    monkeypatch.setattr(h, "_write_ignored", write_then_lose_access)
+    r = h.collab_cli(["sync"])
+    assert (r["ok"], r.get("added")) == (True, ["bob.md"])
+    assert {"name": "Bob", "tasks": 1, "me": False} in r["people"]
 
 
 def test_sync_offline_says_so(duo):

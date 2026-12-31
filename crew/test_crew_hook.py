@@ -2613,11 +2613,78 @@ def test_ignore_cli_rejects_unknown_subcommand_and_missing_slug(ign):
     assert h.ignore_cli([])["ok"] is False
 
 
-def test_ignore_corrupt_file_degrades_to_empty(ign):
-    h.IGNORED_FILE.write_text("{not json", encoding="utf-8")
+@pytest.mark.parametrize("content", [b"{not json", b"", b"\xff\xfe", b"[]", b"3", b"null", b"{}", b'{"ignored": 3}', b'{"ignored": null}', b"[" * 100_000],
+                         ids=lambda content: str(content[:20]))
+def test_ignore_corrupt_file_degrades_to_empty(ign, content):
+    h.IGNORED_FILE.write_bytes(content)
+    assert h.ignore_cli(["list"])["ignored"] == []
     h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a1.md")), encoding="utf-8")
     _put(ign, "TODO", "a1.md")
     assert h.next_task("S1")["task"] == "a1.md"
+
+
+@pytest.fixture
+def refused_list(ign, monkeypatch):
+    """Two tasks ignored, two others in TODO; the accesses to the list that are going to be refused."""
+    h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a.md", "t.md")), encoding="utf-8")
+    _put(ign, "TODO", "a.md")
+    _put(ign, "TODO", "t.md")
+    h.ignore_cli(["add", "a.md", "b.md", "--owner", "Bob"])
+    return refuse_accesses(monkeypatch, "IGNORED_FILE")
+
+
+IGNORE_CHANGES = [(["add", "x.md"], {"a.md", "b.md", "x.md"}), (["remove", "a.md"], {"b.md"}),
+                  (["snapshot", "--owner", "Eve"], {"a.md", "b.md", "t.md"})]
+
+
+@pytest.mark.parametrize("what", ["read", "write", "replace"])
+@pytest.mark.parametrize("argv, after", IGNORE_CHANGES)
+def test_an_access_refused_once_does_not_erase_the_ignored_tasks(refused_list, what, argv, after):
+    refused_list[what] = 1
+    assert h.ignore_cli(argv)["ok"] is True
+    assert h.load_ignored() == after
+
+
+@pytest.mark.parametrize("what", ["read", "write", "replace"])
+@pytest.mark.parametrize("argv, after", IGNORE_CHANGES)
+def test_ignored_tasks_that_cannot_be_reached_are_left_as_they_are(refused_list, what, argv, after):
+    before = h.IGNORED_FILE.read_bytes()
+    refused_list[what] = ALWAYS
+    r = h.ignore_cli(argv)
+    assert r["ok"] is False and "crew_ignored.json" in r["reason"]
+    assert h.IGNORED_FILE.read_bytes() == before
+
+
+def test_a_list_that_cannot_be_read_is_not_shown_as_empty(refused_list):
+    refused_list["read"] = ALWAYS
+    for r in (h.ignore_cli(["list"]), h.collab_cli(["status"])):
+        assert r["ok"] is False and "crew_ignored.json" in r["reason"]
+
+
+def test_next_task_starts_nothing_while_the_ignored_tasks_are_unknown(ign, refused_list):
+    refused_list["read"] = ALWAYS
+    r = h.next_task("S1")
+    assert (r["action"], r["unclassified"]) == ("none", [])
+    assert {s["slug"] for s in r["skipped"]} == {"a.md", "t.md"}
+    assert all("crew_ignored.json" in s["reason"] and len(s["reason"]) < 60 for s in r["skipped"])  # one per task
+    _put(ign, "CURRENT_TASKS", "c.md")  # a started task is mine, the list does not matter
+    assert (h.next_task("S1")["action"], h.next_task("S1")["task"]) == ("resume", "c.md")
+
+
+def test_count_fails_rather_than_count_the_tasks_of_others(refused_list, monkeypatch):
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    refused_list["read"] = ALWAYS
+    r = h.new_task_state()
+    assert r["tasks"]["TODO"] and "crew_ignored.json" in r["count"].get("error", "")
+
+
+def test_the_count_command_says_why_it_fails(repo):
+    root, _, ctx = repo
+    (ctx / "CREW_CONFIG.md").write_text("remote_claims : true\n", encoding="utf-8")
+    (ctx / "crew_ignored.json").mkdir()  # there, but cannot be read as a file
+    r = subprocess.run([sys.executable, h.__file__, "count"], cwd=root, env={**os.environ, "CLAUDE_PROJECT_DIR": str(root)},
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert (r.returncode, r.stdout) == (1, "") and "crew_ignored.json" in r.stderr
 
 
 # --- Collab mode: dev name + remote claims, switched on by /crew-collab only ---
@@ -3878,21 +3945,26 @@ def _during(monkeypatch, name, other):
     return results
 
 
-@pytest.fixture
-def refused(monkeypatch):
-    """Accesses to crew_lock.json that Windows is going to refuse: `refused["read"] = 1`, or `ALWAYS`."""
+def refuse_accesses(monkeypatch, constant):
+    """Accesses to the file `h.<constant>` that Windows is going to refuse: `left["read"] = 1`, or `ALWAYS`."""
     left = {"read": 0, "write": 0, "replace": 0}
     read_text, write_text, replace = pathlib.Path.read_text, pathlib.Path.write_text, os.replace
 
     def refuse(what, path):
-        if left[what] and pathlib.Path(path).name in ("crew_lock.json", "crew_lock.json.tmp") and pathlib.Path(path).parent == h.LOCKS_FILE.parent:
+        file = getattr(h, constant)
+        if left[what] and pathlib.Path(path) in (file, file.with_name(file.name + ".tmp")):
             left[what] -= 1
             raise PermissionError(13, "in use")
     monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: refuse("read", self) or read_text(self, *a, **k))
     monkeypatch.setattr(pathlib.Path, "write_text", lambda self, *a, **k: refuse("write", self) or write_text(self, *a, **k))
     monkeypatch.setattr(os, "replace", lambda src, dst: refuse("replace", dst) or replace(src, dst))
-    monkeypatch.setattr(h, "LOCKS_IO_WAIT_SEC", 0.1)
+    monkeypatch.setattr(h, "SHARED_IO_WAIT_SEC", 0.1)
     return left
+
+
+@pytest.fixture
+def refused(monkeypatch):
+    return refuse_accesses(monkeypatch, "LOCKS_FILE")
 
 
 ALWAYS = 10 ** 6

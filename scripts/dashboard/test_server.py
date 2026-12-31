@@ -215,7 +215,7 @@ def test_locks_that_cannot_be_reached_are_an_error_and_stay_as_they_are(repo, mo
         if self.name.startswith("crew_lock.json"):
             raise PermissionError(13, "in use")
         return real(self, *args, **kwargs)
-    monkeypatch.setattr(h, "LOCKS_IO_WAIT_SEC", 0.05)
+    monkeypatch.setattr(h, "SHARED_IO_WAIT_SEC", 0.05)
     with monkeypatch.context() as m:
         m.setattr(pathlib.Path, access, refuse)
         res = TestClient(repo["srv"].app, raise_server_exceptions=False).post(url, json=body)

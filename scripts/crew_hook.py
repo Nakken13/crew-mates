@@ -37,7 +37,7 @@ keep what a checkpoint cannot know (see precompact).
 Never breaks the turn: any internal error -> silent exit 0 (except the
 deliberate exit(2) block of gate_pretooluse).
 """
-import collections, json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
+import collections, functools, json, os, re, sys, shlex, time, datetime, pathlib, shutil, fnmatch, subprocess, hashlib, importlib, threading
 
 # Windows looks for `git` in the current folder first: never run one that came with the project.
 os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
@@ -166,7 +166,7 @@ UNDO_OWNER = ":undo"
 UNDO_TTL = datetime.timedelta(minutes=10)
 MUTEX_TTL_SEC = 30  # mutex held longer -> session crashed mid-write, we clear it
 MUTEX_WAIT_SEC = 2.0  # max wait before continuing without the mutex (best-effort, never blocks the turn)
-LOCKS_IO_WAIT_SEC = 0.5  # how long a refused access to crew_lock.json is tried again (see _locks_io)
+SHARED_IO_WAIT_SEC = 0.5  # how long a refused access to a file shared by the sessions is tried again (see _shared_io)
 LOCKS_UNAVAILABLE = ("crew/CLAUDE_CONTEXT/crew_lock.json cannot be read or written, so no lock was taken or changed. "
                      "Try again; if it lasts, check the access rights of that file and the disk space.")
 
@@ -519,10 +519,10 @@ class LocksMutex:
                 pass
 
 
-def _locks_io(access):
-    """Runs `access`, again while it is refused, for LOCKS_IO_WAIT_SEC: Windows refuses to open a file that is being
+def _shared_io(access):
+    """Runs `access`, again while it is refused, for SHARED_IO_WAIT_SEC: Windows refuses to open a file that is being
     replaced, and to replace a file that is being read. It lasts a few milliseconds."""
-    deadline = time.monotonic() + LOCKS_IO_WAIT_SEC
+    deadline = time.monotonic() + SHARED_IO_WAIT_SEC
     while True:
         try:
             return access()
@@ -532,6 +532,25 @@ def _locks_io(access):
             time.sleep(0.01)
 
 
+def _read_shared_json(path):
+    """Content of a JSON file shared by the sessions, None if missing or corrupt. There but not readable -> OSError:
+    taken for an empty one, it would be saved as such and lose what the others wrote."""
+    try:
+        return json.loads(_shared_io(lambda: path.read_text(encoding="utf-8")))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return None
+
+
+def _write_atomic(path, text):
+    """Writes `path` through a temporary file: never truncated if the process is killed."""
+    tmp = path.with_name(path.name + ".tmp")
+
+    def write():
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+    _shared_io(write)
+
+
 def load_locks():
     """Loads crew_lock.json. Guaranteed return shape: {"sessions": {...}}
     (one entry per active session, see module docstring) — a missing,
@@ -539,29 +558,19 @@ def load_locks():
     base rather than propagating an unexpected shape to callers. A file that is there
     but cannot be read adds `"unreadable": True`: the locks exist, nobody knows which."""
     try:
-        data = json.loads(_locks_io(lambda: LOCKS_FILE.read_text(encoding="utf-8")))
-    except FileNotFoundError:
-        data = None
+        data = _read_shared_json(LOCKS_FILE)
     except OSError:
         return {"sessions": {}, "unreadable": True}
-    except Exception:
-        data = None
     return data if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {"sessions": {}}
 
 
 def save_locks(locks):
-    """Atomic write (temp file + os.replace): avoids a truncated
-    crew_lock.json if the process is killed mid-write. Returns whether it is written:
-    never for locks that could not be read, it would erase those of every session."""
+    """Atomic write. Returns whether it is written: never for locks that could
+    not be read, it would erase those of every session."""
     if locks.get("unreadable"):
         return False
-    tmp = LOCKS_FILE.with_suffix(".json.tmp")
-
-    def write():
-        tmp.write_text(json.dumps(locks, ensure_ascii=False, indent=2), encoding="utf-8")
-        os.replace(str(tmp), str(LOCKS_FILE))
     try:
-        _locks_io(write)
+        _write_atomic(LOCKS_FILE, json.dumps(locks, ensure_ascii=False, indent=2))
     except OSError:
         return False
     _sync_gate_marker(locks)
@@ -2278,34 +2287,42 @@ def lint_crew():
     return {"errors": errors, "warnings": warnings}
 
 
+class IgnoredUnavailable(Exception):
+    """crew_ignored.json is there but cannot be read, or cannot be written."""
+
+    def __init__(self):
+        super().__init__("crew/CLAUDE_CONTEXT/crew_ignored.json (the tasks ignored here) cannot be read or written. "
+                         "Try again; if it lasts, check the access rights of that file and the disk space.")
+
+
 def _read_ignored():
-    """{slug: owner | None} from crew_ignored.json; missing/corrupt -> {}.
+    """{slug: owner | None} from crew_ignored.json; missing/corrupt -> {}, there but not readable -> IgnoredUnavailable.
     The older format (list + a single `owner`) is still read."""
     try:
-        data = json.loads(IGNORED_FILE.read_text(encoding="utf-8"))
-        raw = data.get("ignored", {})
-        if isinstance(raw, list):
-            owner = data.get("owner") if isinstance(data.get("owner"), str) and data.get("owner") else None
-            return {x: owner for x in raw if isinstance(x, str)}
-        return {k: (v if isinstance(v, str) and v else None) for k, v in raw.items() if isinstance(k, str)}
-    except Exception:
-        return {}
+        data = _read_shared_json(IGNORED_FILE)
+    except OSError:
+        raise IgnoredUnavailable from None
+    raw = data.get("ignored") if isinstance(data, dict) else None
+    if isinstance(raw, list):
+        raw = {x: data.get("owner") for x in raw if isinstance(x, str)}
+    return {k: (v if isinstance(v, str) and v else None) for k, v in raw.items()} if isinstance(raw, dict) else {}
 
 
 def _write_ignored(store):
-    IGNORED_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = IGNORED_FILE.with_name(IGNORED_FILE.name + ".tmp")
-    tmp.write_text(json.dumps({"ignored": dict(sorted(store.items()))}, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, IGNORED_FILE)
+    try:
+        IGNORED_FILE.parent.mkdir(parents=True, exist_ok=True)
+        _write_atomic(IGNORED_FILE, json.dumps({"ignored": dict(sorted(store.items()))}, indent=2, ensure_ascii=False))
+    except OSError:
+        raise IgnoredUnavailable from None
 
 
-def _open_ignored():
-    """Ignored entries whose task file still exists: a task closed by its owner stops counting. The entry
+def _open_ignored(store):
+    """Entries of `store` whose task file still exists: a task closed by its owner stops counting. The entry
     itself is kept (a branch switch can bring the file back)."""
     folders = ("TODO", "CURRENT_TASKS", "PAUSED")
     dirs = [DIRS[d] for d in folders] + [MAIN_ROOT / "crew" / d for d in folders]  # store shared by worktrees
     open_slugs = _task_slugs(*dirs)
-    return {s: who for s, who in _read_ignored().items() if s in open_slugs}
+    return {s: who for s, who in store.items() if s in open_slugs}
 
 
 def load_ignored():
@@ -2382,6 +2399,17 @@ def _by_owner(store):
     return out
 
 
+def _says_if_ignored_unavailable(command):
+    @functools.wraps(command)
+    def run(argv):
+        try:
+            return command(argv)
+        except IgnoredUnavailable as e:
+            return {"ok": False, "reason": str(e)}
+    return run
+
+
+@_says_if_ignored_unavailable
 def ignore_cli(argv):
     """`crew_hook.py ignore <snapshot [--owner <name>]|add <slug> [--owner <name>]|remove <slug>|list|off>`:
     local list of TODO tasks that `/crew-start` must not start, with their owner (a teammate's tasks
@@ -2461,11 +2489,13 @@ def next_task(session_id):
     rows = _digest_task_rows(DIRS["CURRENT_TASKS"])
     current = [r[0] for r in rows]
     paused = _task_names(DIRS["PAUSED"])
-    ignored = _read_ignored()
     todo_all = _task_names(DIRS["TODO"])
-    skipped = [{"slug": t, "reason": f"ignored locally (task of {ignored[t]})" if ignored[t]
-                else "ignored locally (another dev's task)"}
-               for t in todo_all if t in ignored]
+    try:
+        ignored = {t: f"ignored locally (task of {who})" if who else "ignored locally (another dev's task)"
+                   for t, who in _read_ignored().items()}
+    except IgnoredUnavailable:  # any of them may be the task of someone else
+        ignored = dict.fromkeys(todo_all, "crew_ignored.json cannot be read")
+    skipped = [{"slug": t, "reason": ignored[t]} for t in todo_all if t in ignored]
     # Drafts are set aside before anything else: never resumed, started nor sent to classification.
     # A CURRENT_TASKS draft still makes its batch active (conservative: someone may be editing it; lint errors).
     todo = [t for t in todo_all if t not in ignored]
@@ -3302,22 +3332,19 @@ def _config_set(key, value):
     if value is not None and not done:
         out.append(f"{key} : {value}")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text("\n".join(out) + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    _write_atomic(path, "\n".join(out) + "\n")
 
 
-def _collab_people():
-    """[{name, tasks, me}] sorted by task count: ignored TODO (per owner), other devs' remote claims
+def _collab_people(ignored):
+    """[{name, tasks, me}] sorted by task count: `ignored` (open tasks only, per owner), other devs' remote claims
     (local view, no network) and my own current / paused tasks."""
-    me, store = _collab_name(), _open_ignored()
-    slugs = {}
-    for slug, who in store.items():
+    me, slugs = _collab_name(), {}
+    for slug, who in ignored.items():
         slugs.setdefault(who or _UNASSIGNED, set()).add(slug)
     if claims_enabled():
         for slug, e in _claims_expire(_claims_local()[1], _claims_now()).items():
             who = e.get("owner") or e.get("author")
-            if who and slug not in store:
+            if who and slug not in ignored:
                 slugs.setdefault(who, set()).add(slug)
     if me:
         mine = set(_task_names(DIRS["CURRENT_TASKS"])) | set(_task_names(DIRS["PAUSED"]))
@@ -3356,9 +3383,10 @@ def _collab_sync():
         _write_ignored(store)
     return {"ok": True, "offline": f["offline"], "added": sorted(set(store) - set(before)),
             "released": sorted(set(before) - set(store)), "unmarked": unmarked,
-            "people": _collab_people()}
+            "people": _collab_people(_open_ignored(store))}
 
 
+@_says_if_ignored_unavailable
 def collab_cli(argv):
     """`crew_hook.py collab <on --name <name>|off|status|sync>`: team mode, switched by `/crew-collab`.
     `on` sets `remote_claims : true` + `collab_name` (the name owning your claims);
@@ -3384,8 +3412,9 @@ def collab_cli(argv):
         ignore_cli(["off"])
         return {"ok": True, "collab": False}
     if sub == "status":
+        ignored = _open_ignored(_read_ignored())
         return {"ok": True, "collab": claims_enabled(), "name": _collab_name(),
-                "ignored": len(_open_ignored()), "people": _collab_people()}
+                "ignored": len(ignored), "people": _collab_people(ignored)}
     if sub == "sync":
         return _collab_sync()
     return {"ok": False, "reason": "usage: collab on --name <name>|off|status|sync"}
@@ -3980,7 +4009,10 @@ def main():
         return
     if cmd in JSON_REPORTS:
         _utf8_stdout()
-        print(json.dumps(JSON_REPORTS[cmd](), ensure_ascii=False))
+        try:
+            print(json.dumps(JSON_REPORTS[cmd](), ensure_ascii=False))
+        except IgnoredUnavailable as e:
+            sys.exit(str(e))
         return
     if cmd == "lint":
         _utf8_stdout()
