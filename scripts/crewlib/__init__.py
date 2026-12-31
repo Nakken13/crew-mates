@@ -9,14 +9,16 @@ import os
 
 # Windows looks for `git` in the current folder first: never run one that came with the project.
 _GUARD = "NODEFAULTCURRENTDIRECTORYINEXEPATH"  # Windows ignores the case
-GUARD_ADDED = _GUARD not in os.environ
+# As the user set it, in their spelling: outside Windows each one is a variable of its own. crew_hook.py sets another one,
+# so whoever needs `user_environ` loads this package first (crew_tools.py does).
+_GIVEN = {k: v for k, v in os.environ.items() if k.upper() == _GUARD}
+GUARD_ADDED = not _GIVEN
 os.environ.setdefault(_GUARD, "1")
 
 
 def user_environ():
     """Environment for a command of the user: a script of the current folder may be started by its name there."""
-    # Whatever the case: crew_hook.py spells it otherwise, which makes a second variable outside Windows.
-    return {k: v for k, v in os.environ.items() if not (GUARD_ADDED and k.upper() == _GUARD)}
+    return {**{k: v for k, v in os.environ.items() if k.upper() != _GUARD}, **_GIVEN}
 
 
 def _hook():

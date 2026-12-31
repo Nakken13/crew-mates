@@ -536,14 +536,15 @@ def test_the_command_line_is_not_stored(project):
     assert files and not any(secret.encode() in p.read_bytes() for p in files)
 
 
-@pytest.mark.parametrize("given", [None, "1"])
-def test_the_command_gets_the_environment_of_the_user(project, given):
-    """The engine protects its own calls with this variable; `build.bat` of the current folder must still start."""
-    name = "NoDefaultCurrentDirectoryInExePath"
-    env = {k: v for k, v in os.environ.items() if k.upper() != name.upper()}
-    code = f"import os, pathlib; pathlib.Path('seen').write_text(str(os.environ.get('{name}')))"
-    _cli("run", "--", PY, "-c", code, env={**env, **({name: given} if given else {})}).communicate(timeout=60)
-    assert (project / "seen").read_text() == str(given)
+@pytest.mark.parametrize("name", [None, "NoDefaultCurrentDirectoryInExePath", "NODEFAULTCURRENTDIRECTORYINEXEPATH"])
+def test_the_command_gets_the_environment_of_the_user(project, name):
+    """The engine protects its own calls with this variable; `build.bat` of the current folder must still start.
+    Outside Windows each spelling is a variable of its own."""
+    upper = "NODEFAULTCURRENTDIRECTORYINEXEPATH"
+    env = {k: v for k, v in os.environ.items() if k.upper() != upper}
+    code = f"import json, os, pathlib; pathlib.Path('seen').write_text(json.dumps({{k: v for k, v in os.environ.items() if k.upper() == '{upper}'}}))"
+    _cli("run", "--", PY, "-c", code, env={**env, **({name: "yes"} if name else {})}).communicate(timeout=60)
+    assert json.loads((project / "seen").read_text()) == ({upper if WINDOWS else name: "yes"} if name else {})
 
 
 @pytest.mark.skipif(not WINDOWS, reason="only Windows starts a program of the current folder by its name")
