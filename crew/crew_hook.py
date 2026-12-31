@@ -116,7 +116,8 @@ CTX = CREW / "CLAUDE_CONTEXT"
 SNAP = CTX / ".task_state.json"
 BATCH_FILE = CREW / "CLAUDE_BATCH.md"
 # LOCKS_FILE/LOCKS_MUTEX: lock shared in the main checkout (see
-# _shared_lock_paths above), schema session->{batch,tasks,worktree,branch,since}.
+# _shared_lock_paths above), schema session->{batch,tasks,worktree,branch,since,
+# starts?: {task: number of claims that rely on its lock, see _try_claim_lock}}.
 BATCH_LOCKS_MD = CTX / "BATCH_LOCKS.md"
 HISTORIQUE_ROTATE_MONTHS = 6  # beyond this, an entry leaves the live file (see rotate_historique)
 
@@ -160,6 +161,9 @@ def lifecycle_doc_rel():
     return f"crew/CLAUDE_CONTEXT/{_ctx_file('LIFECYCLE.md').name}"
 
 LOCK_TTL = datetime.timedelta(hours=6)
+# While a failed `start` is undone, its lock belongs to `<session>:undo`, for UNDO_TTL at most (see _undo_start).
+UNDO_OWNER = ":undo"
+UNDO_TTL = datetime.timedelta(minutes=10)
 MUTEX_TTL_SEC = 30  # mutex held longer -> session crashed mid-write, we clear it
 MUTEX_WAIT_SEC = 2.0  # max wait before continuing without the mutex (best-effort, never blocks the turn)
 
@@ -837,6 +841,13 @@ def _task_zone(name, text):
     return sorted(zone)
 
 
+def _lock_holder(locks, sid):
+    """Who holds a lock, for a refusal."""
+    if sid.endswith(UNDO_OWNER):
+        return "a failed start that is still being undone, try again in a moment"
+    return f"another session (since {locks['sessions'][sid].get('since', '?')})"
+
+
 def check_batch_collisions(started, sections, locks, session_id):
     """For each task that starts, checks that its neighbours in the same batch
     section are not already locked by ANOTHER session. Returns a
@@ -850,10 +861,9 @@ def check_batch_collisions(started, sections, locks, session_id):
         for neighbor in sorted(section["slugs"] - {f}):
             other_session = slug_sessions.get(neighbor)
             if other_session and other_session != session_id:
-                since = locks.get("sessions", {}).get(other_session, {}).get("since", "?")
                 reasons.append(
                     f"batch \"{section['header']}\": `{f}` starts while `{neighbor}` "
-                    f"is already locked by another session (since {since})"
+                    f"is already locked by {_lock_holder(locks, other_session)}"
                 )
     if not reasons:
         return None
@@ -929,38 +939,42 @@ def _try_claim_lock(slug, session_id, action_verb, sections=None, extra_check=No
     done by the caller BEFORE the mutex), then an optional `extra_check(locks) ->
     reason|None` (e.g. `check_batch_collisions` for batch
     neighbours), registers the lock (`_register_task_lock`) and saves.
-    Returns (reason, held): the blocking reason (nothing written) or None once the
-    lock is registered, and whether this session already held `slug` before the call
-    (read under the mutex, so a stale-purged lock does not count) — `action_verb` ('resume'/'start') humanizes the message.
+    Returns the blocking reason (nothing written) or None once the lock is
+    registered — `action_verb` ('resume'/'start') humanizes the message.
+    `starts` in the session entry counts, per task, the claims that rely on its lock: one that
+    fails takes its own back and frees the lock only if it was the last (`_undo_start`). A lock already
+    there without a count (Stop hook, older engine) counts for one.
     Optional `on_success(locks)` runs right after `save_locks`, still under
     mutex (e.g. regen_batch_locks_md)."""
     with LocksMutex():
         locks = load_locks()
         now_dt = datetime.datetime.now()
         purge_stale_locks(locks, now_dt)
-        other_session = _slug_session_map(locks).get(slug)
-        if other_session and other_session != session_id:
-            since = locks.get("sessions", {}).get(other_session, {}).get("since", "?")
+        holder = _slug_session_map(locks).get(slug)
+        if holder and holder != session_id:
+            if holder.endswith(UNDO_OWNER):
+                return f"Live lock — a start of `{slug}` that failed is still being undone. Try again in a moment."
+            since = locks.get("sessions", {}).get(holder, {}).get("since", "?")
             return (
                 f"Live lock — `{slug}` has already been picked up by another session "
                 f"(since {since}). Wait for that session to finish before you {action_verb} the same task "
                 "(or pick another task)."
-            ), False
+            )
         if extra_check is not None:
             reason = extra_check(locks)
             if reason:
-                return reason, False
-        held = other_session == session_id
-        _register_task_lock(slug, session_id, locks, now_dt, sections)
+                return reason
+        starts = _register_task_lock(slug, session_id, locks, now_dt, sections).setdefault("starts", {})
+        starts[slug] = (starts.get(slug, 1) if holder else 0) + 1
         save_locks(locks)
         if on_success is not None:
             on_success(locks)
-    return None, held
+    return None
 
 
 def _claim_lock(slug, session_id, action_verb, sections=None, extra_check=None, on_success=None):
     """Hook flavour of `_try_claim_lock`: blocks (exit 2 + stderr) on any collision."""
-    reason, _ = _try_claim_lock(slug, session_id, action_verb, sections, extra_check, on_success)
+    reason = _try_claim_lock(slug, session_id, action_verb, sections, extra_check, on_success)
     if reason:
         sys.stderr.write(reason + "\n")
         sys.exit(2)
@@ -1015,11 +1029,13 @@ def _claim_git_mv_lock(slug, session_id, sections):
 def _locked_zones_by_others(locks, session_id, sections=None):
     """Returns [(zone_path, section_header, other_session_id, since), ...]
     for each `Zone:` of an ACTIVE batch (>=1 task locked) by a
-    session != session_id — the list the hardened gate must block.
+    session != session_id — the list the hardened gate must block. A start of
+    this session that is being undone does not block its edits.
     Without `sections`, reads them, only if another session holds a task."""
     out = []
     sessions = locks.get("sessions", {})
-    held = {slug: sid for slug, sid in _slug_session_map(locks).items() if sid != session_id}
+    own = (session_id, f"{session_id}{UNDO_OWNER}")
+    held = {slug: sid for slug, sid in _slug_session_map(locks).items() if sid not in own}
     if not held:
         return out
     for section in _sections_for(held) if sections is None else sections:
@@ -3670,10 +3686,10 @@ def _zone_collision(section, slug, locks, session_id, sections):
     """Reason when the batch zone of `slug` overlaps a zone locked by ANOTHER session
     (any batch: a same-batch zone held by someone else is a collision too), else None."""
     mine = section["zone_paths"]
-    for zp, header, other, since in _locked_zones_by_others(locks, session_id, sections):
+    for zp, header, other, _ in _locked_zones_by_others(locks, session_id, sections):
         if any(_path_overlaps(x, zp) for x in mine):
             return (f"Zone collision — `{slug}` (zone of \"{section['header']}\") overlaps `{zp}` of the active batch "
-                    f"\"{header}\" held by another session (since {since}). Pick another batch.")
+                    f"\"{header}\" held by {_lock_holder(locks, other)}. Pick another batch.")
     return None
 
 
@@ -3748,22 +3764,45 @@ def _remove_task_from_session(locks, session_id, slug):
         info["tasks"].remove(slug)
         if not info["tasks"]:
             locks["sessions"].pop(session_id, None)
-        return True
-    return False
 
 
-def _drop_lock(slug, session_id):
-    """Rollback of a lock taken by `start_task`."""
+def _undo_start(slug, session_id, steps):
+    """Undo of a `start_task` that holds the lock. If another claim relies on it (`starts`, see `_try_claim_lock`), only
+    takes this one back. Else runs `steps` in reverse, outside the mutex (Git, network); meanwhile the lock belongs to
+    `<session>:undo`, so every start in the batch is refused, this session's too."""
+    undoing, sections = f"{session_id}{UNDO_OWNER}", load_sections()
     with LocksMutex():
         locks = load_locks()
-        if _remove_task_from_session(locks, session_id, slug):
+        starts = locks["sessions"].get(session_id, {}).get("starts", {})
+        if starts.get(slug, 1) > 1:
+            starts[slug] -= 1
             save_locks(locks)
-            regen_batch_locks_md(load_sections(), locks, active_task_slugs())
+            return
+        _remove_task_from_session(locks, session_id, slug)
+        if slug in _slug_session_map(locks):  # purged meanwhile, then taken by another session
+            return
+        # already old: if this process is killed, the lock goes after UNDO_TTL
+        _register_task_lock(slug, undoing, locks, datetime.datetime.now() - LOCK_TTL + UNDO_TTL, sections)
+        save_locks(locks)
+    try:
+        for step in reversed(steps):
+            step()
+    finally:
+        sections, active = load_sections(), active_task_slugs()
+        with LocksMutex():
+            locks = load_locks()
+            _remove_task_from_session(locks, undoing, slug)
+            save_locks(locks)
+            regen_batch_locks_md(sections, locks, active)
 
 
-def _remove_worktree(worktree, branch=None):
-    """Undo of a worktree created by `start_task`; `branch` only for a branch that call created (a
-    pre-existing one keeps its commits)."""
+def _remove_worktree(slug, worktree, branch=None):
+    """Undo of a worktree created by `start_task` for `slug`, unless another task of the batch is locked: it uses it.
+    `branch` only for a branch that call created (a pre-existing one keeps its commits)."""
+    section, held = find_section_for(slug, load_sections()), _slug_session_map(load_locks())
+    # `slug` is locked until the undo ends: if it is not there, the locks could not be read
+    if section is None or slug not in held or held.keys() & section["slugs"] - {slug}:
+        return
     _git_run(ROOT, "worktree", "remove", "--force", worktree)
     if branch:
         _git_run(ROOT, "branch", "-D", branch)
@@ -3787,7 +3826,7 @@ def start_task(slug, session_id=None):
     match `*mv*CURRENT_TASKS*`): lock + batch-neighbour and zone collision checks BEFORE any git write,
     then the remote claim (opt-in), the worktree (reuse or create), and the TODO -> CURRENT_TASKS move.
     Resume (already in CURRENT_TASKS) = lock/claim refresh + worktree, no move. Any refusal undoes what
-    this call added (never what a resumed session already owned).
+    this call added, except what the session already owned or a parallel start of it now uses.
     JSON: {ok, task, action, batch, worktree, worktree_reused, branch, claimed, warnings[], rename_hint, route}
     or {ok: false, reason}."""
     slug = slug if slug.endswith(".md") else slug + ".md"
@@ -3796,11 +3835,16 @@ def start_task(slug, session_id=None):
     session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return {"ok": False, "reason": "no session id (CLAUDE_CODE_SESSION_ID unset, pass --session)"}
-    undo = []  # closures for what THIS call added, run in reverse: a resume never loses what it already owned
+    undo, locked = [], False  # closures for what THIS call added, run in reverse
 
     def fail(reason, **extra):
-        for step in reversed(undo):
-            step()
+        if locked:
+            _undo_start(slug, session_id, undo)
+        elif undo:  # only the task file fetched here: whoever took the task uses it
+            with LocksMutex():
+                taken = slug in _slug_session_map(load_locks())
+            if not taken:
+                undo.pop()()
         return {"ok": False, "reason": reason, **extra}
 
     resume = (DIRS["CURRENT_TASKS"] / slug).is_file()
@@ -3821,31 +3865,28 @@ def start_task(slug, session_id=None):
     if not section["zone_paths"]:
         return fail(f"batch \"{section['header']}\" has no `Zone :`")
     wt_rel, branch = _worktree_paths_for(section["header"])
-    reason, held = _try_claim_lock(
+    reason = _try_claim_lock(
         slug, session_id, "resume" if resume else "start", sections,
         lambda locks: (check_batch_collisions({slug}, sections, locks, session_id)
                        or _zone_collision(section, slug, locks, session_id, sections)),
         lambda locks: regen_batch_locks_md(sections, locks, active_task_slugs() | {slug}))
     if reason:
         return fail(reason)
-    if not held:
-        undo.append(lambda: _drop_lock(slug, session_id))
-    claimed, warnings = False, []
+    locked, claimed, warnings = True, False, []
     if claims_on:
         c = claims_claim(slug, session_id, _batch_key(section["header"]), sorted(section["zone_paths"]), branch)
         if c.get("ok") and c.get("offline"):
             warnings.append("remote claims not verified (offline)")
         elif c.get("ok"):
             claimed = True
-            if not held:
-                undo.append(lambda: claims_release(slug))
+            undo.append(lambda: claims_release(slug))
         else:
             return fail(c.get("reason") or "remote claim refused", claim=c)
     wt, reused, branch_new, err = _ensure_worktree(wt_rel, branch)
     if err:
         return fail(err)
     if not reused:
-        undo.append(lambda: _remove_worktree(wt, branch if branch_new else None))
+        undo.append(lambda: _remove_worktree(slug, wt, branch if branch_new else None))
     # moved earlier in the worktree only (tracked task): the main checkout still shows it in TODO/
     resumed = resume or (pathlib.Path(wt) / "crew" / "CURRENT_TASKS" / slug).is_file()
     if not resume:

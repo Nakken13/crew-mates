@@ -13,6 +13,7 @@ import os
 import pathlib
 import subprocess
 import sys
+import threading
 import time
 
 import shutil
@@ -3780,14 +3781,9 @@ def test_main_start_cli_prints_json_and_exits_1_on_refusal(startrepo, monkeypatc
     assert e.value.code == 1 and json.loads(capsys.readouterr().out)["ok"] is False
 
 
-def test_start_move_failure_rolls_back_lock_claim_and_new_worktree(startrepo, monkeypatch):
+def test_start_move_failure_rolls_back_lock_claim_and_new_worktree(startrepo, monkeypatch, released):
     root, dirs, ctx = startrepo
     _put(dirs, "TODO", "a1.md")
-    released = []
-    monkeypatch.setattr(h, "claims_enabled", lambda: True)
-    monkeypatch.setattr(h, "claims_remote_view", lambda: (None, {}, []))
-    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": True})
-    monkeypatch.setattr(h, "claims_release", lambda s, done=False: released.append(s) or {"ok": True})
     monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
     r = h.start_task("a1.md", "S1")
     assert not r["ok"] and r["reason"] == "boom"
@@ -3841,6 +3837,181 @@ def test_a_worktree_add_that_fails_leaves_the_worktree_to_the_next_start(startre
     assert work.read_text(encoding="utf-8") == "not committed"
     r = h.start_task("a1.md", "S1")
     assert r["ok"] and r["worktree_reused"] and work.is_file()
+
+
+def _during(monkeypatch, name, other):
+    """Runs `other` once, just before the first call of `h.<name>`: a parallel start at a fixed point."""
+    real, results = getattr(h, name), []
+
+    def step(*args):
+        if not results:
+            results.append(None)
+            results[0] = other()
+        return real(*args)
+    monkeypatch.setattr(h, name, step)
+    return results
+
+
+@pytest.fixture
+def released(monkeypatch):
+    """Remote claims on; the tasks whose claim was released."""
+    slugs = []
+    monkeypatch.setattr(h, "claims_enabled", lambda: True)
+    monkeypatch.setattr(h, "claims_claim", lambda *a: {"ok": True})
+    monkeypatch.setattr(h, "claims_release", lambda s, done=False: slugs.append(s) or {"ok": True})
+    return slugs
+
+
+@pytest.mark.parametrize("step, reason", [("_git_run", "git worktree add failed"), ("_move_task_file", "move failed")])
+def test_a_start_that_fails_leaves_everything_to_the_parallel_start_that_succeeded(startrepo, monkeypatch, released, step, reason):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    second = _during(monkeypatch, step, lambda: h.start_task("a1.md", "S1"))
+    first = h.start_task("a1.md", "S1")
+    assert not first["ok"] and reason in first["reason"]
+    assert second[0]["ok"] and second[0]["worktree_reused"] is (step == "_move_task_file")
+    assert pathlib.Path(second[0]["worktree"]).is_dir()
+    assert _locked_tasks(ctx) == {"S1": ["a1.md"]} and released == []
+    other = h.start_task("a1.md", "S2")
+    assert not other["ok"] and "Live lock" in other["reason"]
+
+
+@pytest.mark.parametrize("added_meanwhile", [False, True])
+def test_a_start_that_fails_leaves_its_worktree_to_another_task_of_the_batch(startrepo, monkeypatch, released, added_meanwhile):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _put(dirs, "TODO", "a2.md")
+    if added_meanwhile:
+        h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a1.md")), encoding="utf-8")
+
+    def other():
+        h.BATCH_FILE.write_text(_batch_md(_sec("A", "src/a/", "a1.md", "a2.md")), encoding="utf-8")
+        r = h.start_task("a2.md", "S1")
+        (dirs["TODO"] / "a1.md").unlink()  # makes the move of the first start fail
+        return r
+    second = _during(monkeypatch, "_move_task_file", other)
+    first = h.start_task("a1.md", "S1")
+    assert not first["ok"] and second[0]["ok"] and pathlib.Path(second[0]["worktree"]).is_dir()
+    assert _locked_tasks(ctx) == {"S1": ["a2.md"]} and released == ["a1.md"]
+
+
+@pytest.mark.parametrize("second_succeeds", [True, False])
+def test_a_start_that_fails_while_another_one_runs_leaves_it_the_lock(startrepo, monkeypatch, released, second_succeeds):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    real, second, both_locked, first_ended = h._ensure_worktree, [], threading.Event(), threading.Event()
+    parallel = threading.Thread(target=lambda: second.append(h.start_task("a1.md", "S1")))
+
+    def ensure(*args):
+        if threading.current_thread() is parallel:
+            both_locked.set()
+            first_ended.wait(30)
+            return real(*args) if second_succeeds else (None, False, False, "no wt")
+        parallel.start()
+        both_locked.wait(30)
+        return None, False, False, "no wt"
+    monkeypatch.setattr(h, "_ensure_worktree", ensure)
+    try:
+        assert not h.start_task("a1.md", "S1")["ok"]
+        assert _locked_tasks(ctx) == {"S1": ["a1.md"]} and released == []
+    finally:  # never let the thread outlive the test: it would then work on the real repository
+        first_ended.set()
+        parallel.join()
+    assert second[0]["ok"] is second_succeeds
+    assert _locked_tasks(ctx) == ({"S1": ["a1.md"]} if second_succeeds else {})
+    assert released == ([] if second_succeeds else ["a1.md"])
+
+
+def test_nobody_starts_a_task_of_the_batch_while_a_failed_start_is_undone(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _put(dirs, "TODO", "a2.md")
+    with monkeypatch.context() as m:
+        m.setattr(h, "_move_task_file", lambda s, w: "boom")
+        during = [_during(m, step, lambda: [h.start_task(t, s)["reason"] for t, s in (
+            ("a1.md", "S2"), ("a1.md", "S1"), ("a2.md", "S1"))]) for step in ("_remove_worktree", "claims_release")]
+        assert h.start_task("a1.md", "S1")["reason"] == "boom"
+    for (reasons,) in during:
+        assert [r.split(" — ")[0] for r in reasons] == ["Live lock", "Live lock", "Live batch lock"]
+        assert all("being undone" in r and "another session" not in r for r in reasons)
+    assert _locked_tasks(ctx) == {} and released == ["a1.md"]
+    assert _git(root, "worktree", "list").stdout.count("\n") == 1
+    assert h.start_task("a1.md", "S2")["ok"]
+
+
+def test_an_undo_does_not_block_the_edits_of_its_own_session(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _lock(ctx, "S1", ["a2.md"])
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    edit = {"file_path": str(root / "src" / "a" / "x.py")}
+    during = _during(monkeypatch, "claims_release", lambda: [_gate_blocks("Edit", edit, s) for s in ("S1", "S2")])
+    assert not h.start_task("a1.md", "S1")["ok"] and during == [[False, True]]
+
+
+@pytest.mark.parametrize("cause", ["locks not readable", "batch gone"])
+def test_an_undo_that_cannot_tell_who_uses_the_worktree_keeps_it(startrepo, monkeypatch, released, cause):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
+    load, unreadable = h.load_locks, [{"sessions": {}}]
+
+    def other():
+        if cause == "batch gone":
+            h.BATCH_FILE.write_text("# Batching\n", encoding="utf-8")
+        else:  # Windows, while another process replaces the file
+            monkeypatch.setattr(h, "load_locks", lambda: unreadable.pop() if unreadable else load())
+    _during(monkeypatch, "_remove_worktree", other)
+    assert h.start_task("a1.md", "S1")["reason"] == "boom"
+    assert (root.parent / f"{root.name}-batch-a").is_dir() and _locked_tasks(ctx) == {}
+
+
+def test_a_start_that_fails_undoes_nothing_once_another_session_took_the_task(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_move_task_file", lambda s, w: _lock(ctx, "S2", ["a1.md"]) or "boom")  # after a purge
+    assert h.start_task("a1.md", "S1")["reason"] == "boom"
+    assert _locked_tasks(ctx) == {"S2": ["a1.md"]} and released == []
+    assert (root.parent / f"{root.name}-batch-a").is_dir()
+
+
+def test_an_undo_that_breaks_still_frees_the_lock(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    monkeypatch.setattr(h, "claims_release", lambda s: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        h.start_task("a1.md", "S1")
+    assert _locked_tasks(ctx) == {}
+
+
+def test_the_lock_of_an_undo_that_is_killed_expires_within_minutes(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    during = _during(monkeypatch, "claims_release", h.load_locks)
+    h.start_task("a1.md", "S1")
+    now = datetime.datetime.now()
+    assert h.purge_stale_locks(during[0], now) == []
+    assert len(h.purge_stale_locks(during[0], now + datetime.timedelta(minutes=11))) == 1
+
+
+@pytest.mark.parametrize("locked_by_another", [True, False])
+def test_a_refused_start_removes_the_task_it_fetched_unless_another_session_took_it(startrepo, monkeypatch, released, locked_by_another):
+    root, dirs, ctx = startrepo
+    monkeypatch.setattr(h, "claims_materialize", lambda s: _put(dirs, "TODO", s) or {"ok": True})
+    _during(monkeypatch, "_try_claim_lock", lambda: _lock(ctx, "S2", ["a1.md" if locked_by_another else "a2.md"]))
+    assert not h.start_task("a1.md", "S1")["ok"]
+    assert (dirs["TODO"] / "a1.md").is_file() is locked_by_another
+
+
+def test_a_start_that_fails_keeps_a_lock_taken_without_start(startrepo, monkeypatch, released):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _lock(ctx, "S1", ["a1.md"])  # by the hook at the end of a turn, or by an older engine
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    assert not h.start_task("a1.md", "S1")["ok"]
+    assert _locked_tasks(ctx) == {"S1": ["a1.md"]} and released == []
 
 
 def test_start_refuses_a_worktree_that_git_did_not_finish(startrepo):
