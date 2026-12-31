@@ -69,7 +69,7 @@ def _store_info():
 def _store_problem(info, root):
     state, reason = info["state"], info.get("reason")
     if state == "corrupt":  # prune only replaces the database if its own queries meet the damage
-        return (f"local store corrupt ({reason}). With CLAUDE_PROJECT_DIR set to {root}, run: "
+        return (f"local store corrupt ({reason}). From {root}, run: "
                 f"python \"{ENGINE / 'crew_tools.py'}\" store prune (sets it aside and starts an empty one). "
                 "Still corrupt after that: store purge --yes (deletes crew/.local: usage history, checkpoints, logs)")
     return None if state in ("ok", "missing") else f"local store {state}: {reason}"
@@ -117,8 +117,7 @@ def diagnose(task=None):
             problems.append(f"{what} could not be checked: {type(exc).__name__}: {exc}")
             return fallback
 
-    # The main checkout too: a worktree has no crew/ when Git ignores it.
-    if not any((pathlib.Path(r) / "crew" / "CLAUDE_CONTEXT").is_dir() for r in (root, crewlib.main_root())):
+    if not crewlib.has_project():
         problems.append(f"not a crew project: {root}. Run this command from the project folder")
     settings, warnings = config.resolve(task)
     problems += warnings
@@ -188,7 +187,4 @@ def render(out):
 def cli(argv):
     parser = argparse.ArgumentParser(prog="crew_tools.py doctor")
     parser.add_argument("--task", help="show the settings in effect for this task")
-    args = parser.parse_args(argv)
-    if ENGINE.name != "crew" and not os.environ.get("CLAUDE_PROJECT_DIR"):
-        os.environ["CLAUDE_PROJECT_DIR"] = os.getcwd()  # plugin: the project is not next to the engine (read when the hook loads)
-    return diagnose(args.task)
+    return diagnose(parser.parse_args(argv).task)

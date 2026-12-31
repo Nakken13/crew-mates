@@ -6,15 +6,21 @@ called and the dict printed as UTF-8 JSON. Exit code 1 when the dict has `ok: fa
 otherwise 0. A dict with an `exit_code` comes from a command that ran a program: that status
 is returned and nothing printed. Any failure is JSON too, and what a module prints goes to stderr (a child
 process must still pin its own stdout). Adding a module adds a command, nothing to register.
+
+The project is the one of CLAUDE_PROJECT_DIR. Without it (a terminal), a manual clone works on the project
+it is in, and the engine of the plugin on the project of the current folder.
 """
 import contextlib
 import importlib
 import json
+import os
 import pathlib
 import re
 import sys
 
-PACKAGE = pathlib.Path(__file__).resolve().parent / "crewlib"
+ENGINE = pathlib.Path(__file__).resolve().parent  # crew/ (manual clone) or scripts/ (plugin)
+PACKAGE = ENGINE / "crewlib"
+WITHOUT_PROJECT = ("doctor", "heavy")  # commands that also answer in a folder without a crew project
 NAME_RE = re.compile(r"[a-z][a-z_]*")
 CLI_RE = re.compile(r"^def cli\(", re.MULTILINE)
 
@@ -30,6 +36,19 @@ def _failure(message):
     return 1, json.dumps({"ok": False, "error": message, "commands": commands()}, ensure_ascii=False)
 
 
+def _in_project():
+    """Whether there is a project to work on. The plugin's engine is not in it: without the variable, the
+    hook is loaded here with the current folder instead, and resolves it by its own rule."""
+    if ENGINE.name == "crew" or os.environ.get("CLAUDE_PROJECT_DIR"):
+        return True
+    import crewlib  # before the hook: it notes the environment of the user
+    os.environ["CLAUDE_PROJECT_DIR"] = os.getcwd()
+    try:
+        return crewlib.has_project()
+    finally:
+        del os.environ["CLAUDE_PROJECT_DIR"]  # the command of `heavy run` gets the environment of the user
+
+
 def run(argv):
     """(exit code, JSON text or None) for a command line. Never raises."""
     name = argv[0] if argv else ""
@@ -37,6 +56,8 @@ def run(argv):
         return _failure(f"unknown command: {name!r}" if name else "usage: crew_tools.py <command> [args]")
     try:
         with contextlib.redirect_stdout(sys.stderr):
+            if not _in_project() and name not in WITHOUT_PROJECT and not {"-h", "--help"} & set(argv):
+                return _failure(f"no crew project in {os.getcwd()}: go to the project folder, or set CLAUDE_PROJECT_DIR to it")
             result = importlib.import_module(f"crewlib.{name}").cli(argv[1:])
         if not isinstance(result, dict):
             raise TypeError(f"cli() returned {type(result).__name__}, expected dict")

@@ -15,10 +15,8 @@ os.environ.setdefault(_GUARD, "1")
 
 def user_environ():
     """Environment for a command of the user: a script of the current folder may be started by its name there."""
-    env = dict(os.environ)
-    if GUARD_ADDED:
-        env.pop(_GUARD, None)
-    return env
+    # Whatever the case: crew_hook.py spells it otherwise, which makes a second variable outside Windows.
+    return {k: v for k, v in os.environ.items() if not (GUARD_ADDED and k.upper() == _GUARD)}
 
 
 def _hook():
@@ -36,3 +34,8 @@ def project_root():
 def main_root():
     """Root of the main checkout, shared by every worktree (locks, local store)."""
     return _hook().MAIN_ROOT
+
+
+def has_project():
+    """Whether there is a crew project here. A worktree may have no crew/ (ignored by Git): the main checkout tells."""
+    return (main_root() / "crew" / "CLAUDE_CONTEXT").is_dir()

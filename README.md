@@ -598,19 +598,15 @@ Then run `/crew-update` in each project. **Your project files are safe:** the `/
 | The dashboard does not start on Windows. | Python 3 must be on the `PATH` (`py` or `python`), and the plugin must be installed for `crew/dashboard.bat` to find the server. |
 | `/crew-init` stops on a placeholder. | That is intended: it fails loudly until every `<placeholder>` is filled (`check_placeholders.py`). |
 
-To run a `crew_tools.py` command from a terminal, go to the project folder. With the plugin, replace `1.11.0` with your version, given by `/crew-version`:
+To run a `crew_tools.py` command from a terminal, go to the project folder. With the plugin, in Bash or PowerShell, replace `<version>` with yours, given by `/crew-version`:
 
 ```bash
-# Bash
-CLAUDE_PROJECT_DIR="$PWD" python "$HOME/.claude/plugins/cache/crew-mates/crew-mates/1.11.0/scripts/crew_tools.py" doctor
+python "$HOME/.claude/plugins/cache/crew-mates/crew-mates/<version>/scripts/crew_tools.py" doctor
 ```
 
-```powershell
-# PowerShell
-$env:CLAUDE_PROJECT_DIR = "$PWD"; python "$HOME/.claude/plugins/cache/crew-mates/crew-mates/1.11.0/scripts/crew_tools.py" doctor
-```
+**Up to version 1.11.0**, most commands work on the plugin's own folder unless you name your project: put `CLAUDE_PROJECT_DIR="$PWD"` in front of the command in Bash, or run `$env:CLAUDE_PROJECT_DIR = "$PWD"` before it in PowerShell (it then stays set until you close the terminal).
 
-Keep `CLAUDE_PROJECT_DIR`: without it, most commands work on the plugin's own folder instead of your project. With a manual clone, `python crew/crew_tools.py doctor` is enough. The answer is JSON; the `report` field of `doctor` holds the same content as text.
+With a manual clone, `python crew/crew_tools.py doctor` is enough. The answer is JSON; the `report` field of `doctor` holds the same content as text.
 
 <br>
 

@@ -181,14 +181,18 @@ def test_the_template_documents_every_key_with_its_default():
 
 # --- doctor -----------------------------------------------------------------
 
+def _copy_engine(folder):
+    for name in ("crew_tools.py", "crew_hook.py", "crew_update.py"):
+        shutil.copyfile(CREW / name, folder / name)
+    shutil.copytree(CREW / "crewlib", folder / "crewlib", ignore=shutil.ignore_patterns("__pycache__"))
+
+
 @pytest.fixture
 def clone(tmp_path):
     """<tmp>/mon projét: a manual clone under Git, engine included."""
     root = tmp_path / "mon projét"
     (root / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
-    for name in ("crew_tools.py", "crew_hook.py", "crew_update.py"):
-        shutil.copyfile(CREW / name, root / "crew" / name)
-    shutil.copytree(CREW / "crewlib", root / "crew" / "crewlib", ignore=shutil.ignore_patterns("__pycache__"))
+    _copy_engine(root / "crew")
     _git(root, "init", "-q", "-b", "main")
     return root
 
@@ -322,7 +326,8 @@ def test_from_a_terminal_the_plugin_engine_checks_the_current_folder(clone, plug
     assert out["project"]["path"] == str(clone)
     assert out["settings"]["telemetry"]["value"] == "off"
     assert out["store"]["state"] == "corrupt"
-    assert f"CLAUDE_PROJECT_DIR set to {clone}" in out["problems"][0]  # else `store prune` repairs another folder
+    assert f"From {clone}, run: " in out["problems"][0]  # else `store prune` repairs another folder
+    assert _doctor(clone, "store", "prune", engine=plugin / "scripts", CLAUDE_PROJECT_DIR=None)["replaced"]
 
 
 def test_a_folder_without_crew_is_a_problem(plugin, tmp_path):

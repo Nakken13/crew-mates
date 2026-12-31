@@ -512,6 +512,15 @@ def test_outside_a_git_checkout_the_command_runs_without_a_recorded_result(proje
     assert not _valid()
 
 
+def test_a_crew_folder_that_is_not_a_crew_project_is_left_alone(project, capfd):
+    """A repository may have a `crew` package of its own."""
+    shutil.rmtree(project / "crew" / "CLAUDE_CONTEXT")
+    assert heavy.run(PASS) == 0
+    assert "no crew project" in capfd.readouterr().err
+    assert not _valid()
+    assert list((project / "crew").iterdir()) == []
+
+
 def test_a_failure_to_record_never_changes_the_exit_status(project, monkeypatch):
     def broken(*_args, **_kwargs):
         raise RuntimeError("store")

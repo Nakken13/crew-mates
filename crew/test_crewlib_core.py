@@ -14,6 +14,7 @@ import pytest
 CREW = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(CREW))
 from test_crew_hook import _two_checkouts  # noqa: E402
+from test_crewlib_doctor import _copy_engine, _tree  # noqa: E402
 
 ECHO = "def cli(argv):\n    return {'ok': True, 'argv': argv, 'text': 'é✓'}\n"
 
@@ -37,6 +38,7 @@ def _module(engine, name, text):
 def _run(engine, *args, script="crew_tools.py", project=None, cwd=None):
     """(exit code, JSON printed on stdout, stderr)."""
     env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "PYTHONIOENCODING")}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
     if project is not None:
         env["CLAUDE_PROJECT_DIR"] = str(project)
     p = subprocess.run([sys.executable, str(engine / script), *args], cwd=str(cwd or engine),
@@ -138,9 +140,7 @@ def _roots(engine, **kw):
 
 
 def test_root_from_a_subfolder_is_the_project(engine, tmp_path):
-    proj = tmp_path / "autre projét"
-    (proj / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
-    (proj / ".git").mkdir()
+    proj = _project(tmp_path / "autre projét")
     sub = proj / "backend" / "src"
     sub.mkdir(parents=True)
     assert _roots(engine, project=sub, cwd=sub) == (proj.resolve(), proj.resolve())
@@ -153,6 +153,97 @@ def test_root_without_env_is_the_engine_project(engine, tmp_path):
 def test_worktree_resolves_to_the_main_checkout(engine, tmp_path):
     main, wt = _two_checkouts(tmp_path / "dépôt é")
     assert _roots(engine, project=wt) == (wt.resolve(), main.resolve())
+
+
+# --- engine of the plugin, from a terminal: CLAUDE_PROJECT_DIR is not set -------
+
+@pytest.fixture
+def packaged(tmp_path):
+    """<tmp>/plugin é/scripts: the whole engine, in a plugin that has a crew/ of its own, as the real one."""
+    root = tmp_path / "plugin é"
+    (root / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    (root / "scripts").mkdir()
+    _copy_engine(root / "scripts")
+    return root / "scripts"
+
+
+def _project(path):
+    """A crew project under Git."""
+    (path / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
+    (path / ".git").mkdir()
+    return path
+
+
+@pytest.mark.parametrize("folder", [".", "backend/src"])
+def test_the_plugin_engine_works_on_the_project_of_the_current_folder(packaged, tmp_path, folder):
+    proj = _project(tmp_path / "autre projét")
+    (proj / folder).mkdir(parents=True, exist_ok=True)
+    assert _roots(packaged, cwd=proj / folder) == (proj.resolve(), proj.resolve())
+
+
+def test_the_plugin_engine_finds_the_project_of_a_worktree_without_its_ignored_crew_folder(packaged, tmp_path):
+    main, wt = _two_checkouts(tmp_path / "dépôt é")
+    shutil.rmtree(wt / "crew")
+    assert _roots(packaged, cwd=wt) == (wt.resolve(), main.resolve())
+
+
+def test_purge_with_the_plugin_engine_deletes_the_store_of_the_project(packaged, tmp_path):
+    proj = _project(tmp_path / "autre projét")
+    own = packaged.parent / "crew" / ".local"
+    for local in (own, proj / "crew" / ".local"):
+        local.mkdir()
+        (local / "crew.db").write_bytes(b"")
+    code, out, _ = _run(packaged, "store", "purge", "--yes", cwd=proj)
+    assert (code, out) == (0, {"ok": True, "deleted": str(proj / "crew" / ".local")})
+    assert not (proj / "crew" / ".local").exists() and own.exists()
+
+
+@pytest.mark.parametrize("args", [("store", "purge", "--yes"), ("checkpoint", "save", "t"),
+                                  ("knowledge", "list"), ("efficiency",)], ids=" ".join)
+def test_the_plugin_engine_refuses_a_folder_without_a_project(packaged, tmp_path, args):
+    other = tmp_path / "sans crew"
+    (other / ".git").mkdir(parents=True)
+    before = _tree(other), _tree(packaged.parent)
+    code, out, _ = _run(packaged, *args, cwd=other)
+    assert code == 1 and out["ok"] is False
+    assert str(other) in out["error"] and "CLAUDE_PROJECT_DIR" in out["error"]
+    assert (_tree(other), _tree(packaged.parent)) == before
+
+
+def test_the_help_of_a_command_needs_no_project(packaged, tmp_path):
+    (tmp_path / "vide").mkdir()
+    code, out, err = _run(packaged, "store", "--help", cwd=tmp_path / "vide")
+    assert (code, out) == (0, {"ok": True}) and "usage:" in err
+
+
+def test_no_module_is_loaded_without_a_project(packaged, tmp_path):
+    _module(packaged, "trace", "import pathlib\npathlib.Path('loaded').touch()\ndef cli(argv):\n    return {}\n")
+    (tmp_path / "vide").mkdir()
+    assert _run(packaged, "trace", cwd=tmp_path / "vide")[0] == 1
+    assert not (tmp_path / "vide" / "loaded").exists()
+
+
+@pytest.mark.parametrize("in_project", [True, False])
+def test_heavy_run_needs_no_project_and_its_command_gets_the_environment_of_the_user(packaged, tmp_path, in_project):
+    folder = tmp_path / "ici"
+    _project(folder) if in_project else folder.mkdir()
+    before = _tree(folder), _tree(packaged.parent)
+    added = ("CLAUDE_PROJECT_DIR", "NODEFAULTCURRENTDIRECTORYINEXEPATH")  # by the engine, for itself
+    env = {k: v for k, v in os.environ.items() if k.upper() not in (*added, "CREW_HEAVY_RUN")}
+    show = f"import os, sys; print([k for k in os.environ if k.upper() in {added}]); sys.exit(3)"
+    p = subprocess.run([sys.executable, str(packaged / "crew_tools.py"), "heavy", "run", "--", sys.executable, "-c", show],
+                       cwd=folder, env={**env, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"},
+                       stdin=subprocess.DEVNULL, capture_output=True, timeout=60)
+    assert (p.returncode, p.stdout.split()) == (3, [b"[]"]), p.stderr
+    assert (_tree(folder), _tree(packaged.parent)) == before
+
+
+@pytest.mark.parametrize("has_crew", [True, False])
+def test_the_variable_wins_over_the_current_folder(packaged, tmp_path, has_crew):
+    given, here = tmp_path / "donné", _project(tmp_path / "ici")
+    _project(given) if has_crew else given.mkdir()
+    code, out, _ = _run(packaged, "store", "info", project=given, cwd=here)
+    assert code == 0 and out["path"] == str(given / "crew" / ".local" / "crew.db")
 
 
 def test_the_hook_does_not_need_crewlib(engine):

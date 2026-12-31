@@ -502,6 +502,8 @@ def _fingerprint(argv, program):
 
 def _recordable(argv, program):
     try:
+        if not crewlib.has_project():  # the store would settle in a `crew` folder that is not ours
+            return None, f"no crew project in {crewlib.main_root()}"
         return _fingerprint(argv, program)
     except Exception as exc:  # recording is a bonus: it never prevents a run
         return None, f"{type(exc).__name__}: {exc}"
