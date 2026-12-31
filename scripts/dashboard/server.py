@@ -10,6 +10,7 @@ project root); CLAUDE_PROJECT_DIR is forced to cwd before importing
 crew_hook so its ROOT/CREW point at THIS project and not at the plugin
 installation.
 """
+import contextlib
 import datetime
 import os
 import pathlib
@@ -48,6 +49,18 @@ def _validate_basename(name, kind):
     return name
 
 
+@contextlib.contextmanager
+def _changing_locks():
+    """The locks, under mutex, saved at the end; an error if they cannot be read or written."""
+    with h.LocksMutex():
+        locks = h.load_locks()
+        if locks.get("unreadable"):  # not left to save_locks: an unknown session would be a 404
+            raise HTTPException(503, h.LOCKS_UNAVAILABLE)
+        yield locks
+        if not h.save_locks(locks):
+            raise HTTPException(503, h.LOCKS_UNAVAILABLE)
+
+
 def _release_task_lock(slug):
     """Removes `slug` from the session holding it (under mutex), whichever
     session that is — the dashboard moves the file out of CURRENT_TASKS
@@ -56,41 +69,22 @@ def _release_task_lock(slug):
     by a real /crew-start session) would stay a ghost until the TTL as soon
     as the task is sent back to TODO/PAUSED/ICEBOX from the dashboard. Also
     deletes the session entry if it no longer carries any task."""
-    with h.LocksMutex():
-        locks = h.load_locks()
+    with _changing_locks() as locks:
         sid = h._slug_session_map(locks).get(slug)
-        if sid is not None:
-            tasks = locks["sessions"][sid]["tasks"]
-            tasks.remove(slug)
-            if not tasks:
-                del locks["sessions"][sid]
-        h.save_locks(locks)
+        h._remove_task_from_session(locks, sid, slug)
 
 
 def _claim_current_tasks_lock(slug, session_id, sections):
-    """Registers under mutex the live lock for a task the dashboard moves to
-    CURRENT_TASKS — HTTP-friendly mirror of `h._claim_git_mv_lock` (same
-    sequence: reload+purge under mutex, re-check the exact-slug collision AND
-    the batch-neighbourhood collision freshly under mutex rather than
-    trusting the pre-check done outside the mutex by the caller, register,
-    regenerate BATCH_LOCKS.md), except that it raises HTTPException instead
-    of `sys.exit(2)` (an ASGI server must never die on a client-side
-    collision). Without this, a task started from the dashboard stayed
-    invisible to the anti-collision checks (see code review, issue #5)."""
-    with h.LocksMutex():
-        locks = h.load_locks()
-        now_dt = datetime.datetime.now()
-        h.purge_stale_locks(locks, now_dt)
-        other_session = h._slug_session_map(locks).get(slug)
-        if other_session and other_session != session_id:
-            since = locks.get("sessions", {}).get(other_session, {}).get("since", "?")
-            raise HTTPException(409, f"`{slug}` already locked by another session (since {since})")
-        reason = h.check_batch_collisions({slug}, sections, locks, session_id)
-        if reason:
-            raise HTTPException(409, reason)
-        h._register_task_lock(slug, session_id, locks, now_dt, sections)
-        h.save_locks(locks)
-        h.regen_batch_locks_md(sections, locks, h.active_task_slugs())
+    """Takes the live lock of a task the dashboard moves to CURRENT_TASKS, with the checks of a
+    `git mv` in a session (`h._claim_git_mv_lock`), except that it raises HTTPException instead of
+    `sys.exit(2)` (an ASGI server must never die on a client-side collision). Without this, a task
+    started from the dashboard stayed invisible to the anti-collision checks (see code review, issue #5)."""
+    reason = h._try_claim_lock(
+        slug, session_id, "start", sections,
+        lambda locks: h.check_batch_collisions({slug}, sections, locks, session_id),
+        lambda locks: h.regen_batch_locks_md(sections, locks, h.active_task_slugs()))
+    if reason:
+        raise HTTPException(503 if reason == h.LOCKS_UNAVAILABLE else 409, reason)
 
 
 def _list_tasks():
@@ -211,13 +205,11 @@ def toggle_test_item(file: str, body: ToggleRequest):
 
 @app.post("/api/sessions/{session_id}/purge")
 def purge_session(session_id: str):
-    with h.LocksMutex():
-        locks = h.load_locks()
+    with _changing_locks() as locks:
         sessions = locks.get("sessions", {})
         if session_id not in sessions:
             raise HTTPException(404, f"session not found: {session_id}")
         del sessions[session_id]
-        h.save_locks(locks)
     return {"session_id": session_id, "purged": True}
 
 

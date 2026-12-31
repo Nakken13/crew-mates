@@ -1690,6 +1690,32 @@ def test_legacy_worktree_lock_merged_then_removed(tmp_path, monkeypatch):
     assert not legacy.exists()
 
 
+def test_legacy_worktree_lock_is_kept_when_the_shared_one_cannot_be_read(tmp_path, monkeypatch, refused):
+    main, wt = _two_checkouts(tmp_path)
+    _as_checkout(monkeypatch, main, main)
+    now = datetime.datetime.now().isoformat()
+    h.save_locks({"sessions": {"A": {"tasks": ["a.md"], "since": now}}})
+    legacy = wt / "crew" / "CLAUDE_CONTEXT" / "crew_lock.json"
+    legacy.write_text(json.dumps({"sessions": {"C": {"tasks": ["c.md"], "since": now}}}), encoding="utf-8")
+    _as_checkout(monkeypatch, wt, main)
+    refused["read"] = ALWAYS
+    h.migrate_legacy_worktree_lock()
+    refused["read"] = 0
+    assert legacy.is_file() and list(h.load_locks()["sessions"]) == ["A"]
+
+
+@pytest.mark.parametrize("content", [None, "", "{", "[]", '{"sessions": 1}'])
+def test_locks_missing_or_corrupt_are_an_empty_base_that_can_be_saved(tmp_path, monkeypatch, content):
+    monkeypatch.setattr(h, "LOCKS_FILE", tmp_path / "crew_lock.json")
+    if content is not None:
+        h.LOCKS_FILE.write_text(content, encoding="utf-8")
+    locks = h.load_locks()
+    assert locks == {"sessions": {}}
+    locks["sessions"]["S1"] = {"tasks": ["a.md"]}
+    h.save_locks(locks)
+    assert h.load_locks() == locks
+
+
 def test_task_state_snapshot_stays_local():
     """SNAP (per-checkout state diff) stays under ROOT; only the lock migrates."""
     assert h.SNAP == h.ROOT / "crew" / "CLAUDE_CONTEXT" / ".task_state.json"
@@ -3853,6 +3879,26 @@ def _during(monkeypatch, name, other):
 
 
 @pytest.fixture
+def refused(monkeypatch):
+    """Accesses to crew_lock.json that Windows is going to refuse: `refused["read"] = 1`, or `ALWAYS`."""
+    left = {"read": 0, "write": 0, "replace": 0}
+    read_text, write_text, replace = pathlib.Path.read_text, pathlib.Path.write_text, os.replace
+
+    def refuse(what, path):
+        if left[what] and pathlib.Path(path).name in ("crew_lock.json", "crew_lock.json.tmp") and pathlib.Path(path).parent == h.LOCKS_FILE.parent:
+            left[what] -= 1
+            raise PermissionError(13, "in use")
+    monkeypatch.setattr(pathlib.Path, "read_text", lambda self, *a, **k: refuse("read", self) or read_text(self, *a, **k))
+    monkeypatch.setattr(pathlib.Path, "write_text", lambda self, *a, **k: refuse("write", self) or write_text(self, *a, **k))
+    monkeypatch.setattr(os, "replace", lambda src, dst: refuse("replace", dst) or replace(src, dst))
+    monkeypatch.setattr(h, "LOCKS_IO_WAIT_SEC", 0.1)
+    return left
+
+
+ALWAYS = 10 ** 6
+
+
+@pytest.fixture
 def released(monkeypatch):
     """Remote claims on; the tasks whose claim was released."""
     slugs = []
@@ -3954,7 +4000,7 @@ def test_an_undo_that_cannot_tell_who_uses_the_worktree_keeps_it(startrepo, monk
     root, dirs, ctx = startrepo
     _put(dirs, "TODO", "a1.md")
     monkeypatch.setattr(h, "_move_task_file", lambda s, w: "boom")
-    load, unreadable = h.load_locks, [{"sessions": {}}]
+    load, unreadable = h.load_locks, [{"sessions": {}, "unreadable": True}]
 
     def other():
         if cause == "batch gone":
@@ -4003,6 +4049,104 @@ def test_a_refused_start_removes_the_task_it_fetched_unless_another_session_took
     _during(monkeypatch, "_try_claim_lock", lambda: _lock(ctx, "S2", ["a1.md" if locked_by_another else "a2.md"]))
     assert not h.start_task("a1.md", "S1")["ok"]
     assert (dirs["TODO"] / "a1.md").is_file() is locked_by_another
+
+
+@pytest.mark.parametrize("times", [1, ALWAYS])
+@pytest.mark.parametrize("what", ["read", "replace"])
+@pytest.mark.parametrize("when", ["undo begins", "undo ends"])
+def test_an_undo_that_cannot_reach_the_locks_erases_none(startrepo, monkeypatch, released, refused, when, what, times):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _put(dirs, "CURRENT_TASKS", "b1.md")
+    _lock(ctx, "S2", ["b1.md"])
+    monkeypatch.setattr(h, "_ensure_worktree", lambda *a: (None, False, False, "no wt"))
+    _during(monkeypatch, "_undo_start" if when == "undo begins" else "claims_release", lambda: refused.update({what: times}))
+    reason = h.start_task("a1.md", "S1")["reason"]
+    refused.update({what: 0})
+    assert reason.startswith("no wt") and ("not fully undone" in reason) is (times == ALWAYS)
+    left = {"undo begins": {"S1": ["a1.md"]}, "undo ends": {"S1:undo": ["a1.md"]}}[when]  # until it expires
+    assert _locked_tasks(ctx) == {"S2": ["b1.md"], **(left if times == ALWAYS else {})}
+    assert released == ([] if when == "undo begins" and times == ALWAYS else ["a1.md"])
+
+
+@pytest.mark.parametrize("times", [1, ALWAYS])
+def test_an_undo_that_cannot_read_the_locks_keeps_the_worktree_of_another_task(startrepo, monkeypatch, released, refused, times):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _put(dirs, "TODO", "a2.md")
+
+    def other():
+        (dirs["TODO"] / "a1.md").unlink()  # makes the move of the first start fail
+        return h.start_task("a2.md", "S1")
+    second = _during(monkeypatch, "_move_task_file", other)
+    _during(monkeypatch, "_undo_start", lambda: refused.update(read=times))
+    first = h.start_task("a1.md", "S1")
+    refused.update(read=0)
+    assert not first["ok"] and second[0]["ok"] and pathlib.Path(second[0]["worktree"]).is_dir()
+    assert _locked_tasks(ctx) == {"S1": ["a1.md", "a2.md"] if times == ALWAYS else ["a2.md"]}
+
+
+@pytest.mark.parametrize("what", ["read", "write", "replace"])
+def test_a_start_gets_over_a_refused_access_to_the_locks(startrepo, refused, what):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    _lock(ctx, "S2", ["b1.md"])
+    refused[what] = 1
+    assert h.start_task("a1.md", "S1")["ok"] and refused[what] == 0
+    assert _locked_tasks(ctx) == {"S2": ["b1.md"], "S1": ["a1.md"]}
+
+
+@pytest.mark.parametrize("what", ["read", "write", "replace"])
+def test_a_start_is_refused_when_the_locks_cannot_be_reached(startrepo, monkeypatch, released, refused, what):
+    root, dirs, ctx = startrepo
+    monkeypatch.setattr(h, "claims_materialize", lambda s: _put(dirs, "TODO", s) or {"ok": True})
+    holds = "a1.md" if what == "read" else "b1.md"
+    _lock(ctx, "S2", [holds])
+    refused[what] = ALWAYS
+    r = h.start_task("a1.md", "S1")
+    refused[what] = 0
+    assert not r["ok"] and "crew_lock.json cannot be read or written" in r["reason"]
+    assert _locked_tasks(ctx) == {"S2": [holds]}
+    assert (dirs["TODO"] / "a1.md").is_file() is (what == "read")  # S2 may be using the file that was fetched
+
+
+def test_a_worktree_is_not_an_orphan_when_the_locks_cannot_be_read(startrepo, refused):
+    root, dirs, ctx = startrepo
+    _put(dirs, "TODO", "a1.md")
+    assert h.start_task("a1.md", "S1")["ok"]
+    refused["read"] = ALWAYS
+    assert h.crew_status()["orphan_worktrees"] == []
+
+
+def test_the_mutex_waits_when_windows_refuses_its_file(repo, monkeypatch):
+    opened, refusals = os.open, [PermissionError(13, "being deleted")]
+
+    def refuse_once(path, *a, **k):
+        if str(path) == str(h.LOCKS_MUTEX) and refusals:
+            raise refusals.pop()
+        return opened(path, *a, **k)
+    monkeypatch.setattr(os, "open", refuse_once)
+    with h.LocksMutex():
+        assert h.LOCKS_MUTEX.exists()
+
+
+@pytest.mark.parametrize("event, what, times", [
+    ("Stop", "read", 1), *((e, w, ALWAYS) for e in ("Stop", "SessionEnd") for w in ("read", "write", "replace"))])
+def test_the_end_of_a_turn_that_cannot_reach_the_locks_leaves_all_to_the_next_one(startrepo, monkeypatch, capsys, refused, event, what, times):
+    root, dirs, ctx = startrepo
+    _put(dirs, "CURRENT_TASKS", "b1.md")
+    _run_stop(monkeypatch, capsys, "S2")
+    _put(dirs, "CURRENT_TASKS", "a1.md")  # moved by hand: only the end of a turn takes its lock
+    _lock(ctx, "S2", ["b1.md"])
+    (ctx / "BATCH_LOCKS.md").write_text("as before", encoding="utf-8")
+    refused[what] = times
+    _run_stop(monkeypatch, capsys, "S1", event)
+    refused[what] = 0
+    if times == ALWAYS:
+        assert _locked_tasks(ctx) == {"S2": ["b1.md"]}
+        assert (ctx / "BATCH_LOCKS.md").read_text(encoding="utf-8") == "as before"
+    _run_stop(monkeypatch, capsys, "S1")
+    assert _locked_tasks(ctx) == {"S2": ["b1.md"], "S1": ["a1.md"]}
 
 
 def test_a_start_that_fails_keeps_a_lock_taken_without_start(startrepo, monkeypatch, released):

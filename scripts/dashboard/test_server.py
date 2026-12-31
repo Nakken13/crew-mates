@@ -200,6 +200,30 @@ def test_purge_session_removes_entry(repo):
     assert "s1" not in locks["sessions"]
 
 
+@pytest.mark.parametrize("access", ["read_text", "write_text"])
+@pytest.mark.parametrize("url, body", [("/api/sessions/s1/purge", None), ("/api/tasks/a.md/move", {"to": "CURRENT_TASKS"}),
+                                       ("/api/tasks/b.md/move", {"to": "TODO"})])
+def test_locks_that_cannot_be_reached_are_an_error_and_stay_as_they_are(repo, monkeypatch, url, body, access):
+    _write_task(repo["dirs"], "TODO", "a.md", root=repo["root"])
+    _write_task(repo["dirs"], "CURRENT_TASKS", "b.md", root=repo["root"])
+    file = repo["ctx"] / "crew_lock.json"
+    locks = json.dumps({"sessions": {"s1": {"tasks": ["b.md"], "since": datetime.datetime.now().isoformat()}}})
+    file.write_text(locks, encoding="utf-8")
+    real = getattr(pathlib.Path, access)
+
+    def refuse(self, *args, **kwargs):
+        if self.name.startswith("crew_lock.json"):
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(h, "LOCKS_IO_WAIT_SEC", 0.05)
+    with monkeypatch.context() as m:
+        m.setattr(pathlib.Path, access, refuse)
+        res = TestClient(repo["srv"].app, raise_server_exceptions=False).post(url, json=body)
+    assert res.status_code == 503 and "cannot be read or written" in res.json()["detail"]
+    assert file.read_text(encoding="utf-8") == locks
+    assert (repo["dirs"]["TODO"] / "a.md").is_file() and (repo["dirs"]["CURRENT_TASKS"] / "b.md").is_file()
+
+
 def test_purge_unknown_session_404(repo):
     client = TestClient(repo["srv"].app)
     res = client.post("/api/sessions/nope/purge")

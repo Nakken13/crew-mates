@@ -166,6 +166,9 @@ UNDO_OWNER = ":undo"
 UNDO_TTL = datetime.timedelta(minutes=10)
 MUTEX_TTL_SEC = 30  # mutex held longer -> session crashed mid-write, we clear it
 MUTEX_WAIT_SEC = 2.0  # max wait before continuing without the mutex (best-effort, never blocks the turn)
+LOCKS_IO_WAIT_SEC = 0.5  # how long a refused access to crew_lock.json is tried again (see _locks_io)
+LOCKS_UNAVAILABLE = ("crew/CLAUDE_CONTEXT/crew_lock.json cannot be read or written, so no lock was taken or changed. "
+                     "Try again; if it lasts, check the access rights of that file and the disk space.")
 
 INTRO = {
     "PROBLEMS": "Problems. Resolved → move the context to `{history}`.\n\n",
@@ -492,7 +495,7 @@ class LocksMutex:
                 os.close(fd)
                 self._acquired = True
                 return self
-            except FileExistsError:
+            except (FileExistsError, PermissionError):  # PermissionError: on Windows, the file is being deleted
                 try:
                     if time.time() - LOCKS_MUTEX.stat().st_mtime > MUTEX_TTL_SEC:
                         LOCKS_MUTEX.unlink(missing_ok=True)
@@ -516,28 +519,53 @@ class LocksMutex:
                 pass
 
 
+def _locks_io(access):
+    """Runs `access`, again while it is refused, for LOCKS_IO_WAIT_SEC: Windows refuses to open a file that is being
+    replaced, and to replace a file that is being read. It lasts a few milliseconds."""
+    deadline = time.monotonic() + LOCKS_IO_WAIT_SEC
+    while True:
+        try:
+            return access()
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.01)
+
+
 def load_locks():
     """Loads crew_lock.json. Guaranteed return shape: {"sessions": {...}}
     (one entry per active session, see module docstring) — a missing,
     corrupted, or old flat-format (.batch_locks.json) file falls back to an empty
-    base rather than propagating an unexpected shape to callers."""
-    if LOCKS_FILE.exists():
-        try:
-            data = json.loads(LOCKS_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("sessions"), dict):
-                return data
-        except Exception:
-            pass
-    return {"sessions": {}}
+    base rather than propagating an unexpected shape to callers. A file that is there
+    but cannot be read adds `"unreadable": True`: the locks exist, nobody knows which."""
+    try:
+        data = json.loads(_locks_io(lambda: LOCKS_FILE.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        data = None
+    except OSError:
+        return {"sessions": {}, "unreadable": True}
+    except Exception:
+        data = None
+    return data if isinstance(data, dict) and isinstance(data.get("sessions"), dict) else {"sessions": {}}
 
 
 def save_locks(locks):
     """Atomic write (temp file + os.replace): avoids a truncated
-    crew_lock.json if the process is killed mid-write."""
+    crew_lock.json if the process is killed mid-write. Returns whether it is written:
+    never for locks that could not be read, it would erase those of every session."""
+    if locks.get("unreadable"):
+        return False
     tmp = LOCKS_FILE.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(locks, ensure_ascii=False, indent=2), encoding="utf-8")
-    os.replace(str(tmp), str(LOCKS_FILE))
+
+    def write():
+        tmp.write_text(json.dumps(locks, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(str(tmp), str(LOCKS_FILE))
+    try:
+        _locks_io(write)
+    except OSError:
+        return False
     _sync_gate_marker(locks)
+    return True
 
 
 GATE_MARKER = ".gate_armed"
@@ -616,8 +644,9 @@ def migrate_legacy_worktree_lock():
                     continue
                 if sid not in sessions or str(info.get("since", "")) > str(sessions[sid].get("since", "")):
                     sessions[sid] = info
-            save_locks(locks)
-        legacy.unlink()
+            merged = save_locks(locks)
+        if merged:
+            legacy.unlink()
     except Exception:
         pass
 
@@ -966,7 +995,8 @@ def _try_claim_lock(slug, session_id, action_verb, sections=None, extra_check=No
                 return reason
         starts = _register_task_lock(slug, session_id, locks, now_dt, sections).setdefault("starts", {})
         starts[slug] = (starts.get(slug, 1) if holder else 0) + 1
-        save_locks(locks)
+        if not save_locks(locks):
+            return LOCKS_UNAVAILABLE
         if on_success is not None:
             on_success(locks)
     return None
@@ -2641,7 +2671,9 @@ def _count_report(launchable, active, excluded, placeholders, blocked=()):
 
 
 def _orphan_worktrees(locks):
-    """`*-batch-*` worktrees present on disk with no session carrying them."""
+    """`*-batch-*` worktrees present on disk with no session carrying them; none if the locks cannot be read."""
+    if locks.get("unreadable"):
+        return []
     try:
         out = subprocess.run(["git", "worktree", "list", "--porcelain"], cwd=str(MAIN_ROOT),
                              capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL).stdout
@@ -3769,21 +3801,23 @@ def _remove_task_from_session(locks, session_id, slug):
 def _undo_start(slug, session_id, steps):
     """Undo of a `start_task` that holds the lock. If another claim relies on it (`starts`, see `_try_claim_lock`), only
     takes this one back. Else runs `steps` in reverse, outside the mutex (Git, network); meanwhile the lock belongs to
-    `<session>:undo`, so every start in the batch is refused, this session's too."""
+    `<session>:undo`, so every start in the batch is refused, this session's too.
+    Returns False if the locks cannot be read or written. At the beginning nothing is undone: who relies on what is
+    unknown. At the end the task stays locked until UNDO_TTL."""
     undoing, sections = f"{session_id}{UNDO_OWNER}", load_sections()
     with LocksMutex():
         locks = load_locks()
         starts = locks["sessions"].get(session_id, {}).get("starts", {})
         if starts.get(slug, 1) > 1:
             starts[slug] -= 1
-            save_locks(locks)
-            return
+            return save_locks(locks)
         _remove_task_from_session(locks, session_id, slug)
         if slug in _slug_session_map(locks):  # purged meanwhile, then taken by another session
-            return
+            return True
         # already old: if this process is killed, the lock goes after UNDO_TTL
         _register_task_lock(slug, undoing, locks, datetime.datetime.now() - LOCK_TTL + UNDO_TTL, sections)
-        save_locks(locks)
+        if not save_locks(locks):
+            return False
     try:
         for step in reversed(steps):
             step()
@@ -3792,8 +3826,10 @@ def _undo_start(slug, session_id, steps):
         with LocksMutex():
             locks = load_locks()
             _remove_task_from_session(locks, undoing, slug)
-            save_locks(locks)
-            regen_batch_locks_md(sections, locks, active)
+            freed = save_locks(locks)
+            if freed:
+                regen_batch_locks_md(sections, locks, active)
+    return freed
 
 
 def _remove_worktree(slug, worktree, branch=None):
@@ -3839,11 +3875,12 @@ def start_task(slug, session_id=None):
 
     def fail(reason, **extra):
         if locked:
-            _undo_start(slug, session_id, undo)
+            if not _undo_start(slug, session_id, undo):
+                reason += " (not fully undone, the task may stay locked: crew_lock.json cannot be read or written)"
         elif undo:  # only the task file fetched here: whoever took the task uses it
             with LocksMutex():
-                taken = slug in _slug_session_map(load_locks())
-            if not taken:
+                locks = load_locks()
+            if not locks.get("unreadable") and slug not in _slug_session_map(locks):
                 undo.pop()()
         return {"ok": False, "reason": reason, **extra}
 
@@ -4001,6 +4038,9 @@ def main():
 
     rotate_graphify_snapshots()
     migrate_legacy_worktree_lock()
+    if load_locks().get("unreadable"):  # nothing is recorded: the next turn finds the same changes
+        sys.stderr.write(f"[crew_lock] {LOCKS_UNAVAILABLE}\n")
+        return
     now_dt = datetime.datetime.now()
 
     state = {name: regen_index(name, d) for name, d in DIRS.items()}
@@ -4159,7 +4199,9 @@ def main():
                     info["since"] = now_dt.isoformat()
             collision_reason = check_batch_collisions(started_for_collision, sections, locks, session_id)
 
-        save_locks(locks)
+        if not save_locks(locks):  # as above: without the snapshot, the next turn finds the same changes
+            sys.stderr.write(f"[crew_lock] {LOCKS_UNAVAILABLE}\n")
+            return
         regen_batch_locks_md(sections, locks, active)
 
     def turn_events():
