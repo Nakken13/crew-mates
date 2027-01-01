@@ -8,6 +8,7 @@ import pathlib
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
@@ -510,6 +511,88 @@ def test_a_database_set_aside_while_another_process_opens_it(project, monkeypatc
         assert _add(st, (2, "new")) and _who(st) == ["new"]
 
 
+@pytest.mark.parametrize("moment", ["open", "close corrupt", "close live"])
+def test_a_database_is_not_replaced_while_another_session_opens_or_closes_it(project, monkeypatch, moment):
+    """SQLite finds `-wal` and `-shm` by name, one after the other, and its last close deletes them by name: if
+    the database is replaced in between, those of the new one are deleted, with the rows committed there."""
+    _seed()
+    replacer, seen, arrived = threading.Thread(target=lambda: store.open(usage).close()), [], threading.Event()
+
+    def setup_lock(*args, real=store._setup_lock, **shared):
+        if not shared and threading.current_thread() is replacer:
+            arrived.set()
+        return real(*args, **shared)
+
+    def pause():
+        """During the first call only, let another session try to replace the database."""
+        if not replacer.ident:
+            replacer.start()
+            assert arrived.wait(20)  # it has seen the damage and asks for the lock; the rename takes milliseconds
+            time.sleep(0.5)
+            seen.append(_aside(project))
+
+    def disconnect(self, real=store.Store._disconnect):
+        if moment != "open" and self._db is not None:
+            pause()
+        real(self)
+
+    def state(self, real=store.Store._schema_state):
+        if moment == "open":
+            pause()
+        return real(self)
+    monkeypatch.setattr(store, "IN_USE_WAIT_SEC", 10)  # Windows: the rename is retried until the pause is over
+    monkeypatch.setattr(store, "_setup_lock", setup_lock)
+    monkeypatch.setattr(store.Store, "_disconnect", disconnect)
+    monkeypatch.setattr(store.Store, "_schema_state", state)
+    if moment == "close live":
+        live = store.open(usage)
+        _garbage(project / "crew.db")
+        live.close()
+    else:
+        _garbage(project / "crew.db")
+        store.open(usage).close()
+    replacer.join(20)
+    assert seen == [[]] and len(_aside(project)) == 1
+    with store.open(usage) as st:
+        assert _add(st, (1, "new")) and _who(st) == ["new"]
+
+
+def test_a_session_that_closes_does_not_block_the_replacement(project, monkeypatch):
+    """Windows renames the database only once the last session has closed it."""
+    _seed()
+    live, renaming, results = store.open(usage), threading.Event(), []
+    _garbage(project / "crew.db")
+
+    def set_aside(path, real=store._set_aside):
+        renaming.set()
+        return real(path)
+
+    def replace():
+        with store.open(usage) as st:
+            results.append((_add(st, (1, "new")), st.reason))
+    monkeypatch.setattr(store, "IN_USE_WAIT_SEC", 5)  # a slow machine must not fail the test
+    monkeypatch.setattr(store, "_set_aside", set_aside)
+    replacer = threading.Thread(target=replace)
+    replacer.start()
+    assert renaming.wait(20)
+    time.sleep(0.1)
+    live.close()
+    replacer.join(20)
+    assert results == [(True, None)]
+
+
+def test_closing_does_not_wait_for_a_long_setup(project):
+    """Another session migrates, or waits to: its lock may last as long as its own timeout."""
+    _seed()
+    st = store.open(usage)
+    with store._setup_lock(project, 10):
+        start = time.monotonic()
+        st.close()
+        assert time.monotonic() - start < 5  # the default timeout is 10 s
+    with store.open(usage) as st:
+        assert _who(st) == ["old"]
+
+
 @pytest.mark.parametrize("replaced", [False, True])
 def test_an_io_error_that_lasts_is_reported_in_time(project, monkeypatch, replaced):
     _seed()
@@ -639,7 +722,17 @@ with store.open(usage) as st:
 """
 
 
-@pytest.mark.parametrize("damage", [None, _truncate])
+def _garbage_with_wal(path):
+    """As left by a killed session: a `-wal` that holds a committed row."""
+    with store.open(usage) as st:
+        assert _add(st, (2, "in the wal"))
+        wal = store._wal_of(path).read_bytes()
+    assert wal
+    _garbage(path)
+    store._wal_of(path).write_bytes(wal)
+
+
+@pytest.mark.parametrize("damage", [None, _truncate, _garbage_with_wal])
 def test_eight_processes_in_two_checkouts_lose_no_row(tmp_path, monkeypatch, damage):
     from test_crew_hook import _two_checkouts
     main, wt = _two_checkouts(tmp_path)

@@ -106,11 +106,18 @@ def _transaction(db):
 
 
 @contextlib.contextmanager
-def _setup_lock(folder, timeout):
+def _setup_lock(folder, timeout, shared=False):
     """One process at a time creates, migrates or replaces the database. An SQLite lock on a side
-    file: released by the system when its holder dies, so there is no stale lock to guess."""
+    file: released by the system when its holder dies, so there is no stale lock to guess.
+    `shared`: to open or close the database, several at a time, never while it is being replaced. SQLite finds
+    `-wal` and `-shm` by name, and its last close deletes them by name: they could be those of the new database."""
+    if shared and os.name == "nt":  # an open file is never renamed there, and waiting would block the replacement
+        yield
+        return
     with contextlib.closing(_connect(folder / "setup.lock", timeout)) as db:
-        db.execute("BEGIN EXCLUSIVE")
+        db.execute("BEGIN" if shared else "BEGIN EXCLUSIVE")
+        if shared:
+            db.execute("SELECT count(*) FROM sqlite_master").fetchone()  # `BEGIN` alone locks nothing
         yield
 
 
@@ -177,6 +184,15 @@ class Store:
         self.close()
 
     def close(self):
+        # No lock once the file was renamed or deleted: SQLite sees it and deletes no side file.
+        if self._db is not None and _inode(self.path) == self._opened:
+            wait = min(self._timeout, IN_USE_WAIT_SEC)
+            with contextlib.suppress(sqlite3.Error), _setup_lock(self.path.parent, wait, shared=True):
+                self._disconnect()
+        self._disconnect()
+
+    def _disconnect(self):
+        """`close()` without the setup lock, or for a caller that holds it."""
         self.ok = False
         if self._db is not None:
             self._db.close()
@@ -222,7 +238,9 @@ class Store:
             ignore = folder / ".gitignore"
             if not ignore.exists() or not ignore.stat().st_size:  # empty: the disk was full
                 ignore.write_text("*\n", encoding="utf-8")
-            if self._load(corrupt) != "ready":
+            with _setup_lock(folder, self._timeout, shared=True):
+                state = self._load(corrupt)
+            if state != "ready":
                 with _setup_lock(folder, self._timeout):
                     state = self._load(corrupt)  # again: another process may have done the work
                     if state == "corrupt":
@@ -240,10 +258,10 @@ class Store:
             self.reason = f"local store unavailable: {exc}"
 
     def _load(self, corrupt=None):
-        """Connect and return `ready`, `outdated` or `corrupt` (then closed)."""
+        """Connect and return `ready`, `outdated` or `corrupt` (then closed). The caller holds the setup lock."""
         deadline = time.monotonic() + self._timeout
         while True:
-            self.close()
+            self._disconnect()
             before = _inode(self.path)
             if corrupt is not None and before == corrupt:
                 return "corrupt"
@@ -253,14 +271,14 @@ class Store:
                 state = self._schema_state()
             except sqlite3.DatabaseError as exc:
                 if _code(exc) in _CORRUPT:
-                    self.close()
+                    self._disconnect()
                     return "corrupt"
-                # Set aside by another process since the connection: SQLite no longer finds the file by its
-                # name when it creates the `-wal`, and reports an I/O error. Open what is there now.
+                # Deleted since the connection by `purge`, which takes no lock: SQLite no longer finds the file by
+                # its name when it creates the `-wal`, and reports an I/O error. Open what is there now.
                 if _inode(self.path) == self._opened or time.monotonic() >= deadline:
                     raise
                 continue
-            if _inode(self.path) == self._opened:  # else replaced while it was being opened
+            if _inode(self.path) == self._opened:  # else replaced (Windows) or purged while it was being opened
                 return state
 
     def _schema_state(self):
@@ -290,7 +308,7 @@ class Store:
 
 def open(*tables, timeout=None):  # noqa: A001 - read as `store.open`
     """Store with the tables of the given functions, up to date. Check `ok`, or just use it.
-    `timeout`: seconds to wait for another session's transaction (default WAIT_SEC)."""
+    `timeout`: seconds to wait for another session's transaction or setup (default WAIT_SEC)."""
     return Store([declare() for declare in tables], WAIT_SEC if timeout is None else timeout)
 
 
