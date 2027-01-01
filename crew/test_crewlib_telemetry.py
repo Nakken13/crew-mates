@@ -13,6 +13,7 @@ import pytest
 CREW = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(CREW))
 from crewlib import commands, store, telemetry  # noqa: E402
+from test_crewlib_store import _cost  # noqa: E402
 
 T0 = 1_796_000_000  # 2026-11-30
 
@@ -630,14 +631,23 @@ def test_100_mb_import_and_empty_import_are_fast(project):
         while size < 100 * 1024 * 1024:
             size += fh.write(text.replace("@", f"{part}-"))
             part += 1
-    start = time.perf_counter()
-    assert _import()["added"]["requests"] == part * 1000
-    full = time.perf_counter() - start
-    start = time.perf_counter()
+
+    def decode():
+        with path.open("rb") as fh:
+            for line in fh:
+                json.loads(line)
+
+    def first_import():
+        for file in (project.root / "crew" / ".local").glob("crew.db*"):
+            file.unlink()
+        return _import()["added"]["requests"]
+    added, cost = _cost(first_import, decode)
+    assert added == 3 * [part * 1000]
+    start = time.process_time()
     assert _import()["added"]["requests"] == 0
-    again = time.perf_counter() - start
-    print(f"{size / 1e6:.0f} MB: {full:.2f} s, then {again:.2f} s")
-    assert full < 10 and again < 1
+    again = time.process_time() - start
+    # Same target in docs/v2/BASELINE_AND_BENCHMARK_PLAN.md. Measured: 3.1 to 4.4.
+    assert cost < 9.3 and again < 1
 
 
 # --- what the loop report needs ---------------------------------------------

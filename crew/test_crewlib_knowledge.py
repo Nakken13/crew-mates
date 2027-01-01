@@ -13,7 +13,7 @@ CREW = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(CREW))
 from crewlib import gitstate, knowledge  # noqa: E402
 from test_crewlib_checkpoint import _point_at, _write, repo, templates  # noqa: E402,F401
-from test_crewlib_store import _commit, _git, _link  # noqa: E402
+from test_crewlib_store import _commit, _cost, _git, _link, _loop, _read  # noqa: E402
 
 CAUSE = {"category": "root-cause", "body": "The parser drops the last line when the file has no final newline.",
          "sources": ["src/a.py"]}
@@ -370,18 +370,10 @@ def test_find_answers_quickly_with_1000_entries(repo):
     for i in range(1000):
         _by_hand(repo, f"k{i}", category="solution", commit=commit, sources=f"\n  - {source}", body=f"parser word{i} " * 40)
     _found("--files", "src/a.py")  # file cache of the system
-    tries = []
-    for _ in range(6):
-        start = time.perf_counter()
-        _git(repo, "version")
-        git = time.perf_counter() - start
-        start = time.perf_counter()
-        assert len(_found("--files", "src/a.py", "--words", "parser")) == 3
-        tries.append((round(time.perf_counter() - start, 3), round(git, 3)))
-        # 0.5 s where Git starts in 60 ms or less; longer in proportion on a machine busy with other work
-        if tries[-1][0] < min(3, 0.5 * max(1, git / 0.06)):
-            return
-    pytest.fail(f"(find, git version) in seconds: {tries}")
+    # The starts of Git are not in the CPU time: the test above counts them.
+    files = 3 * sorted((repo / "crew" / "KNOWLEDGE").glob("k*.md"))
+    found, cost = _cost(lambda: [len(_found("--files", "src/a.py", "--words", "parser")) for _ in range(3)], lambda: (_loop(), _read(files)))
+    assert found == 3 * [[3, 3, 3]] and cost < 3.1  # measured: 0.9 to 1.5
 
 
 # --- files edited by hand ---------------------------------------------------
