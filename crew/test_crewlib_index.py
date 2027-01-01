@@ -35,7 +35,7 @@ def project(empty_repo, tmp_path, monkeypatch):
     """<tmp>/dépôt é: project root and main checkout, its store included."""
     root = tmp_path / "dépôt é"
     shutil.copytree(empty_repo, root)
-    (root / "crew").mkdir()
+    (root / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     monkeypatch.setattr(crewlib, "project_root", lambda: root)
     monkeypatch.setattr(crewlib, "main_root", lambda: root)
     return root

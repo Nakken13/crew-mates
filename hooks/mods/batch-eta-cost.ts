@@ -23,6 +23,7 @@ import {
   type NormalizedTurnUsage,
   type ModRegistrar,
 } from './shared.ts';
+import { writeProjectState } from './crew-radar.ts';
 
 export const BATCH_METRICS_REL_PATH = '.claude/crew-batch-metrics.json';
 
@@ -348,7 +349,7 @@ export function registerBatchEtaCost(on: ModRegistrar): void {
   let declinedSwitch: string | null = null;
 
   on('session.start', async ($, e, next) => {
-    const projectRoot = $.env.get('CLAUDE_PROJECT_DIR') || crewRuntimeState.projectRoot || '.';
+    const projectRoot = crewRuntimeState.projectRoot || '.'; // set by crew-radar.ts, registered first
     const mainRoot = crewRuntimeState.mainRoot || projectRoot;
 
     const rawMetrics = await $.fs
@@ -509,9 +510,7 @@ export function registerBatchEtaCost(on: ModRegistrar): void {
     batchEtaState.metrics = metrics;
     if (!isSubagent) batchEtaState.ownRun = activeRun(metrics);
     if (dirty) {
-      await $.fs
-        .write(joinPath(mainRoot, BATCH_METRICS_REL_PATH), JSON.stringify(metrics, null, 2) + '\n')
-        .catch(() => undefined);
+      await writeProjectState($, BATCH_METRICS_REL_PATH, metrics);
     }
 
     const snap = computeBatchEta({

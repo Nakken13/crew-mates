@@ -122,7 +122,7 @@ const MUTATING_TOOLS = new Set(['edit', 'write', 'multiedit', 'bash']);
 export function registerBatchProgress(on: ModRegistrar): void {
   on('session.start', async ($, e, next) => {
     const sid = resolveSessionIdFromEvent(e as Record<string, unknown>);
-    const projectRoot = $.env.get('CLAUDE_PROJECT_DIR') || crewRuntimeState.projectRoot || '.';
+    const projectRoot = crewRuntimeState.projectRoot || '.'; // set by crew-radar.ts, registered first
     const mainRoot = crewRuntimeState.mainRoot || projectRoot;
 
     const crewStat = await $.fs.stat(joinPath(projectRoot, 'crew')).catch(() => null);

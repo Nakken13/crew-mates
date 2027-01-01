@@ -267,7 +267,7 @@ def test_stop_records_the_moves_nothing_else_saw(startrepo, monkeypatch, capsys)
 def test_stop_knows_the_batch_in_a_worktree_without_batch_file(startrepo, monkeypatch, capsys, tmp_path_factory):
     root, dirs, _ = startrepo
     main = tmp_path_factory.mktemp("main")
-    (main / "crew").mkdir()
+    (main / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     os.replace(h.BATCH_FILE, main / "crew" / "CLAUDE_BATCH.md")
     monkeypatch.setattr(h, "MAIN_ROOT", main)
     _put(dirs, "TODO", "a1.md")

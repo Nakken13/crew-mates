@@ -27,7 +27,7 @@ import {
   addBandSegments,
 } from './shared.ts';
 export { extractTargetPathsFromToolEvent } from './shared.ts';
-import { SESSIONS_LOCK_REL_PATH } from './crew-radar.ts';
+import { SESSIONS_LOCK_REL_PATH, writeProjectState } from './crew-radar.ts';
 
 export interface FileCollisionAlert {
   filePath: string;
@@ -231,9 +231,7 @@ export function registerFileLockMonitor(on: ModRegistrar): void {
           myEntry.activeFiles[rp] = nowMs;
         }
         sessionsLock.sessions[sid] = myEntry;
-        await $.fs
-          .write(sessionsLockPath, JSON.stringify(sessionsLock, null, 2) + '\n')
-          .catch(() => undefined);
+        await writeProjectState($, SESSIONS_LOCK_REL_PATH, sessionsLock);
       }
 
       if (hadCollision) {

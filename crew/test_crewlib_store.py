@@ -349,7 +349,7 @@ def test_rows_survive_a_reopening(project):
 
 
 def test_store_is_invisible_to_git(repo, monkeypatch):
-    (repo / "crew").mkdir()
+    (repo / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     monkeypatch.setattr(store.crewlib, "main_root", lambda: repo)
     with store.open(usage) as st:
         assert _add(st, (1, "a"))
@@ -701,7 +701,11 @@ def _no_crew_folder(project):
     os.rename(project.parent, project.parent.with_name("elsewhere"))
 
 
-@pytest.mark.parametrize("breakage", [_local_is_a_file, _no_crew_folder])
+def _not_a_crew_project(project):
+    (project.parent / "CLAUDE_CONTEXT").rename(project.parent / "other")
+
+
+@pytest.mark.parametrize("breakage", [_local_is_a_file, _no_crew_folder, _not_a_crew_project])
 def test_store_unavailable_never_raises(project, breakage):
     breakage(project)
     before = sorted(project.parent.parent.rglob("*"))
@@ -710,6 +714,13 @@ def test_store_unavailable_never_raises(project, breakage):
         assert _add(st, (1, "a")) is False
         assert st.read("SELECT * FROM usage") is None
     assert sorted(project.parent.parent.rglob("*")) == before
+
+
+def test_the_reason_says_that_there_is_no_crew_project(project):
+    """A repository may have a `crew` folder of its own."""
+    _not_a_crew_project(project)
+    with store.open(usage) as st:
+        assert "no crew project in" in st.reason and str(project.parent.parent) in st.reason
 
 
 @pytest.mark.skipif(os.name == "nt" or getattr(os, "geteuid", int)() == 0, reason="needs POSIX permissions")

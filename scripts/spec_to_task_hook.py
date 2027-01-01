@@ -83,6 +83,17 @@ def _already_tracked(slug):
         or _closed_in_history(slug)
 
 
+def _has_project():
+    """Whether there is a crew project here: the plugin runs in every repository."""
+    if CTX.is_dir():
+        return True
+    try:  # a worktree may have no crew/ (ignored by Git): the main checkout tells
+        import crew_hook
+        return crew_hook.has_project()
+    except Exception:
+        return False
+
+
 def main() -> None:
     try:
         data = json.load(sys.stdin)
@@ -110,6 +121,8 @@ def main() -> None:
     slug = re.sub(r"-design$", "", slug)
     if not slug or _already_tracked(slug):
         return  # task already tracked, do not duplicate
+    if not _has_project():
+        return
 
     # Title = first H1 heading of the spec, without the "— Design" suffix
     title = slug.replace("-", " ")

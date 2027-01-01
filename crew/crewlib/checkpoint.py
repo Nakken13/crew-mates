@@ -283,11 +283,7 @@ def _write(slug, entries):
 
 
 def _prepare_folder():
-    local = store.local_dir()
-    local.mkdir(exist_ok=True)  # no `parents`: never create a phantom crew/
-    ignore = local / ".gitignore"
-    if not ignore.exists() or not ignore.stat().st_size:
-        ignore.write_text("*\n", encoding="utf-8")
+    store.prepare_local_dir()
     _folder().mkdir(exist_ok=True)
 
 

@@ -15,7 +15,9 @@ import {
   coalesce,
   crewRuntimeState,
   crewUiState,
+  dirnamePath,
   filterCrewTaskSlugs,
+  isAbsolutePath,
   joinPath,
   parseCrewLock,
   parseGitdirPointer,
@@ -30,6 +32,47 @@ import {
 } from './shared.ts';
 
 export const SESSIONS_LOCK_REL_PATH = '.claude/crew-sessions.lock';
+
+/** Same rule as `has_project` of crew_hook.py: a repository may have a `crew/` folder of its own, or none. */
+async function isCrewProject($: ModApi, root: string): Promise<boolean> {
+  return Boolean(await $.fs.stat(joinPath(root, 'crew/CLAUDE_CONTEXT')).catch(() => null));
+}
+
+/** Main checkout of `root` when it is a worktree of a crew project, else `root` (`_resolve_main_root` of crew_hook.py). */
+async function findMainRoot($: ModApi, root: string): Promise<string> {
+  const gitdir = parseGitdirPointer(await $.fs.read(joinPath(root, '.git')).catch(() => '')); // a folder: no text
+  if (!gitdir) return root;
+  const absGitdir = isAbsolutePath(gitdir) ? gitdir : joinPath(root, gitdir);
+  const commondir = await $.fs.read(joinPath(absGitdir, 'commondir')).catch(() => '');
+  const mainRoot = commondir ? resolveWorktreeMainRoot(root, gitdir, commondir) : root;
+  return (await isCrewProject($, mainRoot)) ? mainRoot : root;
+}
+
+/**
+ * Roots of a session started in `start`, maybe a subfolder: the outermost crew project up to the git root
+ * (`_project_root` of crew_hook.py), else the git root if its main checkout is a crew project, else `start`.
+ */
+async function findRoots($: ModApi, start: string): Promise<{ projectRoot: string; mainRoot: string }> {
+  let project: string | null = null;
+  let dir = start;
+  for (;;) {
+    if (await isCrewProject($, dir)) project = dir;
+    const parent = dirnamePath(dir);
+    if (!isAbsolutePath(parent)) break; // top of the disk, or a relative start
+    if (await $.fs.stat(joinPath(dir, '.git')).catch(() => null)) break;
+    dir = parent;
+  }
+  const projectRoot = project ?? dir;
+  const mainRoot = await findMainRoot($, projectRoot);
+  return project || mainRoot !== projectRoot ? { projectRoot, mainRoot } : { projectRoot: start, mainRoot: start };
+}
+
+/** Saves a state file of the mods in the main checkout, best effort. Only in a crew project: the plugin runs everywhere. */
+export async function writeProjectState($: ModApi, relPath: string, state: unknown): Promise<void> {
+  const mainRoot = crewRuntimeState.mainRoot || crewRuntimeState.projectRoot || '.';
+  if (!(await isCrewProject($, mainRoot))) return;
+  await $.fs.write(joinPath(mainRoot, relPath), JSON.stringify(state, null, 2) + '\n').catch(() => undefined);
+}
 
 export interface CrewRadarState {
   onlineSessions: number;
@@ -172,20 +215,8 @@ export function registerCrewRadar(on: ModRegistrar): void {
     const previousSid = crewRuntimeState.sessionId;
     resolveSessionIdFromEvent(e as Record<string, unknown>);
     const { sid } = await syncSessionId($);
-    const projectRoot = $.env.get('CLAUDE_PROJECT_DIR') || '.';
+    const { projectRoot, mainRoot } = await findRoots($, $.env.get('CLAUDE_PROJECT_DIR') || '.');
     crewRuntimeState.projectRoot = projectRoot;
-
-    // Detect git worktree main root without spawning git (mirrors crew_hook.py _resolve_main_root)
-    let mainRoot = projectRoot;
-    const gitFileText = await $.fs.read(joinPath(projectRoot, '.git')).catch(() => '');
-    const gitdir = gitFileText ? parseGitdirPointer(gitFileText) : null;
-    if (gitdir) {
-      const absGitdir = joinPath(projectRoot, gitdir);
-      const commondirText = await $.fs.read(joinPath(absGitdir, 'commondir')).catch(() => '');
-      if (commondirText) {
-        mainRoot = resolveWorktreeMainRoot(projectRoot, gitdir, commondirText);
-      }
-    }
     crewRuntimeState.mainRoot = mainRoot;
 
     const nowMs = Date.now();
@@ -207,7 +238,7 @@ export function registerCrewRadar(on: ModRegistrar): void {
       activeFiles: existing?.activeFiles ?? {},
     };
 
-    await $.fs.write(lockPath, JSON.stringify(parsedLock, null, 2) + '\n').catch(() => undefined);
+    await writeProjectState($, SESSIONS_LOCK_REL_PATH, parsedLock);
 
     await pollCrewRadar($);
     ensurePoller('crew-radar', () => pollCrewRadar($));
@@ -238,7 +269,7 @@ export function registerCrewRadar(on: ModRegistrar): void {
       activeFiles: existing?.activeFiles ?? {},
     };
 
-    await $.fs.write(lockPath, JSON.stringify(parsedLock, null, 2) + '\n').catch(() => undefined);
+    await writeProjectState($, SESSIONS_LOCK_REL_PATH, parsedLock);
 
     await pollCrewRadar($);
     ensurePoller('crew-radar', () => pollCrewRadar($));
@@ -270,9 +301,7 @@ export function registerCrewRadar(on: ModRegistrar): void {
       }
     }
     if (removed) {
-      await $.fs
-        .write(lockPath, JSON.stringify(parsedLock, null, 2) + '\n')
-        .catch(() => undefined);
+      await writeProjectState($, SESSIONS_LOCK_REL_PATH, parsedLock);
     }
 
     crewRadarState.sessionIds = Object.keys(parsedLock.sessions).sort();

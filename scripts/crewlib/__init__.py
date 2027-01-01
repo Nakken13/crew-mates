@@ -39,5 +39,6 @@ def main_root():
 
 
 def has_project():
-    """Whether there is a crew project here. A worktree may have no crew/ (ignored by Git): the main checkout tells."""
+    """Whether there is a crew project here. A worktree may have no crew/ (ignored by Git): the main checkout tells.
+    Same rule as `crew_hook.has_project`."""
     return (main_root() / "crew" / "CLAUDE_CONTEXT").is_dir()

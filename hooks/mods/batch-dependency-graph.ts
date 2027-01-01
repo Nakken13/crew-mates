@@ -280,7 +280,7 @@ export function registerBatchDependencyGraph(on: ModRegistrar): void {
       })
       .catch(() => undefined);
 
-    const projectRoot = $.env.get('CLAUDE_PROJECT_DIR') || crewRuntimeState.projectRoot || '.';
+    const projectRoot = crewRuntimeState.projectRoot || '.'; // set by crew-radar.ts, registered first
     const mainRoot = crewRuntimeState.mainRoot || projectRoot;
 
     const batchMd =

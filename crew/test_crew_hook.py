@@ -6,6 +6,7 @@ hook-auto-commit-cloture-tache): each test builds an isolated temporary
 git repo (never the real repo) and monkeypatches the module-level
 constants of crew_hook to point to it, before calling the
 real function — no mock on subprocess/git, real behavior verified."""
+import concurrent.futures
 import datetime
 import io
 import json
@@ -4762,3 +4763,99 @@ def test_context_warning_says_when_the_cache_went_cold(repo, tmp_path, lines, ga
     assert ("cache" in text) == bool(gap)
     if gap:
         assert f"after a {gap} pause" in text
+
+
+# --- repositories that are not crew projects ----------------------------------
+
+_HOOK_EVENTS = ("SessionStart", "PreCompact", "PreToolUse", "Stop", "SessionEnd")
+_WRITING_COMMANDS = [
+    "crew_hook.py start a.md --session S1", "crew_hook.py ignore add a.md", "crew_hook.py ignore snapshot",
+    "crew_hook.py collab on --name Bob", "crew_hook.py collab off", "crew_hook.py close a.md --phase post",
+    "crew_tools.py index update", "crew_tools.py signals next --session S1", "crew_tools.py telemetry import",
+    "crew_tools.py efficiency", "crew_tools.py checkpoint save a", "crew_tools.py knowledge add -"]
+_FINDING = {"category": "failed-approach", "body": "Calling it twice fails.", "sources": [{"path": "a.py"}]}
+
+
+def _run_engine(root, command, stdin=None, plugin=None):
+    """`plugin`: folder of another engine, then started without CLAUDE_PROJECT_DIR."""
+    script, *args = command.split()
+    env = {**os.environ, "CLAUDE_PROJECT_DIR": str(root), "CLAUDE_CONFIG_DIR": str(root.parent / "claude")}
+    if plugin:
+        del env["CLAUDE_PROJECT_DIR"]
+    engine = plugin or pathlib.Path(h.__file__).parent
+    return subprocess.run([sys.executable, str(engine / script), *args], cwd=root, env=env,
+                          input=json.dumps(stdin or {}), capture_output=True, text=True, encoding="utf-8", errors="replace",
+                          timeout=60)
+
+
+def _hook_payload(event):
+    return {**_git_mv_payload("a.md"), "hook_event_name": event}
+
+
+def _spec(root):
+    path = root / "docs" / "superpowers" / "specs" / "2026-01-01-foo-design.md"
+    path.parent.mkdir(parents=True)
+    path.write_text("# Foo\n", encoding="utf-8")
+    return {"tool_name": "Write", "tool_input": {"file_path": str(path)}}
+
+
+def _tree(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() if p.is_file() else None for p in root.rglob("*")
+            if p.relative_to(root).parts[0] != ".git"}
+
+
+@pytest.mark.parametrize("with_crew, with_variable", [(False, True), (True, True), (True, False)],
+                         ids=["no crew folder", "a crew folder of its own", "without the variable"])
+def test_nothing_is_written_in_a_repository_that_is_not_a_crew_project(tmp_path, with_crew, with_variable):
+    from test_crewlib_doctor import _copy_engine
+    plugin = None
+    if not with_variable:  # never the engine of this repository: it would fall back to this project
+        plugin = tmp_path / "plugin" / "scripts"
+        plugin.mkdir(parents=True)
+        _copy_engine(plugin)
+        shutil.copy(pathlib.Path(h.__file__).with_name("spec_to_task_hook.py"), plugin)
+    runs = [(f"crew_hook.py {event}", "crew_hook.py", _hook_payload(event)) for event in _HOOK_EVENTS]
+    # crew_tools.py without the variable: see test_the_plugin_engine_refuses_a_folder_without_a_project
+    runs += [(c, c, _FINDING) for c in _WRITING_COMMANDS if with_variable or c.startswith("crew_hook.py")] + [("spec hook", "spec_to_task_hook.py", None)]
+
+    template = tmp_path / "template"
+    template.mkdir()
+    (template / "a.py").write_text("a = 1\n", encoding="utf-8")
+    if with_crew:
+        for folder in ("TODO", "CURRENT_TASKS"):
+            (template / "crew" / folder).mkdir(parents=True)
+        (template / "crew" / "TODO" / "a.md").write_text("# a\n", encoding="utf-8")
+    _git(template, "init", "-q", "--template=")
+    _git(template, "add", "-A")
+    assert _git(template, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "c").returncode == 0
+
+    def changed(numbered):
+        number, (name, command, stdin) = numbered
+        root = tmp_path / str(number) / "projet é"
+        shutil.copytree(template, root)
+        stdin = stdin or _spec(root)
+        before = _tree(root)
+        _run_engine(root, command, stdin, plugin)
+        return name, sorted(set(_tree(root).items()) ^ set(before.items()))
+
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        assert {name: [path for path, _ in diff] for name, diff in pool.map(changed, enumerate(runs)) if diff} == {}
+    assert not (tmp_path / "plugin" / "crew").exists()  # without the variable, the hook takes the plugin for the project
+
+
+@pytest.mark.parametrize("command", ["start a.md --session S1", "ignore add a.md", "collab on --name Bob", "collab off"])
+def test_a_refused_command_says_there_is_no_crew_project(tmp_path, command):
+    r = _run_engine(tmp_path, f"crew_hook.py {command}")
+    out = json.loads(r.stdout)
+    assert out["ok"] is False and "no crew project" in out["reason"]
+
+
+def test_hooks_still_write_in_a_worktree_whose_crew_folder_is_ignored_by_git(tmp_path):
+    """Such a worktree has no crew/ at all: the main checkout tells that it is a crew project."""
+    main = _fake_main(tmp_path)
+    worktree = _fake_worktree(tmp_path, main)
+    _run_engine(worktree, "spec_to_task_hook.py", _spec(worktree))
+    assert (worktree / "crew" / "TODO" / "foo.md").is_file()
+    _run_engine(worktree, "crew_hook.py", _hook_payload("Stop"))
+    assert (main / "crew" / "CLAUDE_CONTEXT" / "crew_lock.json").is_file()
+    assert (worktree / "crew" / "CLAUDE_CONTEXT" / ".task_state.json").is_file()

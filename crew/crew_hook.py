@@ -99,6 +99,14 @@ def _shared_lock_paths(root):
 
 
 MAIN_ROOT, LOCKS_FILE, LOCKS_MUTEX = _shared_lock_paths(ROOT)
+
+
+def has_project():
+    """Whether there is a crew project here (same rule as `crewlib.has_project`): a repository may have a `crew/`
+    folder of its own, or none. A worktree may have no crew/ (ignored by Git): the main checkout tells."""
+    return LOCKS_FILE.parent.is_dir()
+
+
 # TODO tasks from other devs that /crew-start must ignore (local, not versioned).
 IGNORED_FILE = LOCKS_FILE.with_name("crew_ignored.json")
 CREW = ROOT / "crew"
@@ -2295,6 +2303,14 @@ class IgnoredUnavailable(Exception):
                          "Try again; if it lasts, check the access rights of that file and the disk space.")
 
 
+class NoProject(Exception):
+    """A command was about to write its first file in a folder that is not a crew project."""
+
+    def __init__(self):
+        super().__init__(f"no crew project in {MAIN_ROOT} (no crew/CLAUDE_CONTEXT/ folder): nothing was written. "
+                         "/crew-init creates one")
+
+
 def _read_ignored():
     """{slug: owner | None} from crew_ignored.json; missing/corrupt -> {}, there but not readable -> IgnoredUnavailable.
     The older format (list + a single `owner`) is still read."""
@@ -2309,8 +2325,9 @@ def _read_ignored():
 
 
 def _write_ignored(store):
+    if not has_project():
+        raise NoProject
     try:
-        IGNORED_FILE.parent.mkdir(parents=True, exist_ok=True)
         _write_atomic(IGNORED_FILE, json.dumps({"ignored": dict(sorted(store.items()))}, indent=2, ensure_ascii=False))
     except OSError:
         raise IgnoredUnavailable from None
@@ -2399,17 +2416,17 @@ def _by_owner(store):
     return out
 
 
-def _says_if_ignored_unavailable(command):
+def _says_why_not_written(command):
     @functools.wraps(command)
     def run(argv):
         try:
             return command(argv)
-        except IgnoredUnavailable as e:
+        except (IgnoredUnavailable, NoProject) as e:
             return {"ok": False, "reason": str(e)}
     return run
 
 
-@_says_if_ignored_unavailable
+@_says_why_not_written
 def ignore_cli(argv):
     """`crew_hook.py ignore <snapshot [--owner <name>]|add <slug> [--owner <name>]|remove <slug>|list|off>`:
     local list of TODO tasks that `/crew-start` must not start, with their owner (a teammate's tasks
@@ -3316,6 +3333,8 @@ def claims_cli(argv):
 def _config_set(key, value):
     """Set `key : value` in CREW_CONFIG.md (a single line, the rest is kept);
     value=None removes the key. Atomic write."""
+    if not has_project():
+        raise NoProject
     path = CTX / CLAIMS_CONFIG
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
@@ -3386,7 +3405,7 @@ def _collab_sync():
             "people": _collab_people(_open_ignored(store))}
 
 
-@_says_if_ignored_unavailable
+@_says_why_not_written
 def collab_cli(argv):
     """`crew_hook.py collab <on --name <name>|off|status|sync>`: team mode, switched by `/crew-collab`.
     `on` sets `remote_claims : true` + `collab_name` (the name owning your claims);
@@ -3897,6 +3916,8 @@ def start_task(slug, session_id=None):
     slug = slug if slug.endswith(".md") else slug + ".md"
     if not _claims_valid_slug(slug):
         return {"ok": False, "reason": f"invalid task slug: {slug}"}
+    if not has_project():
+        return {"ok": False, "reason": str(NoProject())}
     session_id = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not session_id:
         return {"ok": False, "reason": "no session id (CLAUDE_CODE_SESSION_ID unset, pass --session)"}
@@ -4051,6 +4072,9 @@ def main():
             out["sessionTitle"] = title
         if len(out) > 1:
             print(json.dumps({"hookSpecificOutput": out}))
+        return
+
+    if not has_project():  # the plugin runs in every repository: nothing to guard nor to write in this one
         return
 
     if hook_event == "PreCompact":

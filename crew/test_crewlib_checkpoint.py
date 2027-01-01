@@ -199,12 +199,20 @@ def test_missing_task_file_saves_the_rest_and_says_so(repo):
 
 def test_without_git_the_task_part_is_saved(tmp_path, monkeypatch):
     root = tmp_path / "plain"
+    (root / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     _write(root, "crew/CURRENT_TASKS/t.md", TASK)
     _point_at(monkeypatch, root, root)
     monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     _save(root, NOTES)
     out = _show()
     assert out["freshness"] == "unknown" and out["remaining"] and out["next_action"] == ["Write parse()"]
+
+
+def test_nothing_is_saved_in_a_crew_folder_that_is_not_a_project(plain):
+    (plain / "crew" / "CLAUDE_CONTEXT").rmdir()
+    out = checkpoint.save("t")
+    assert (out["ok"], out["saved"]) == (False, False) and "no crew project in" in out["error"]
+    assert [p.name for p in (plain / "crew").iterdir()] == ["CURRENT_TASKS"]
 
 
 @pytest.mark.parametrize("task", ["../t", "a/b", "", "..", "t\n"])
@@ -406,6 +414,7 @@ def test_detached_head(repo):
 
 def test_project_below_the_git_root(repo, monkeypatch):
     sub = repo / "app"
+    (sub / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)
     _write(sub, "crew/CURRENT_TASKS/t.md", TASK)
     _write(sub, "a.py", "a = 1\n")
     _commit(repo)

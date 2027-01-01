@@ -152,6 +152,18 @@ def _set_aside(path):
     return target.name
 
 
+def prepare_local_dir():
+    """`crew/.local`, created if needed. OSError without a crew project: a repository may have a `crew/` of its own."""
+    if not crewlib.has_project():
+        raise OSError(f"no crew project in {crewlib.main_root()}")
+    folder = local_dir()
+    folder.mkdir(exist_ok=True)
+    ignore = folder / ".gitignore"
+    if not ignore.exists() or not ignore.stat().st_size:  # empty: the disk was full
+        ignore.write_text("*\n", encoding="utf-8")
+    return folder
+
+
 class _Newer(OSError):
     """The database was upgraded by a newer engine."""
 
@@ -232,12 +244,8 @@ class Store:
 
     def _start(self, corrupt=None):
         """Open, and if needed create, migrate or replace. `corrupt`: inode of a file known to be so."""
-        folder = self.path.parent
         try:
-            folder.mkdir(exist_ok=True)  # no `parents`: never create a phantom crew/
-            ignore = folder / ".gitignore"
-            if not ignore.exists() or not ignore.stat().st_size:  # empty: the disk was full
-                ignore.write_text("*\n", encoding="utf-8")
+            folder = prepare_local_dir()
             with _setup_lock(folder, self._timeout, shared=True):
                 state = self._load(corrupt)
             if state != "ready":

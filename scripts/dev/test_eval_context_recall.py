@@ -80,7 +80,7 @@ def test_the_past_agrees_with_the_engine(repo, monkeypatch):
     """Same files, symbols, imports and co-changes as the index of a checkout of the parent."""
     monkeypatch.setattr(crewlib, "project_root", lambda: repo)
     monkeypatch.setattr(crewlib, "main_root", lambda: repo)
-    (repo / "crew").mkdir()  # its store
+    (repo / "crew" / "CLAUDE_CONTEXT").mkdir(parents=True)  # its store
     _, parent, commit = _commits(
         repo, ("start", {**BASE, "web/tsconfig.json": '{"compilerOptions": {"paths": {"@/*": ["./src/*"]}}}',
                          "web/main.ts": 'import {x} from "@/x"\n', "web/src/x.ts": "export const x = 1\n"}),

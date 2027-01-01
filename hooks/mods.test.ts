@@ -857,7 +857,7 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test('ghost sessions: inactive entry > 30 min purged, old id replaced by the real id', async () => {
-    const h = createHarness();
+    const h = createHarness({ 'crew/CLAUDE_CONTEXT/AGENTS.md': '' });
     const nowMs = Date.now();
     const iso = (ms: number) => new Date(ms).toISOString();
     const entry = (sid: string, ms: number) => ({
@@ -877,6 +877,66 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
     const lock = JSON.parse(h.files.get('.claude/crew-sessions.lock') ?? '{}');
     expect(Object.keys(lock.sessions).sort()).toEqual(['real-uuid-1']);
     await h.emit('session.end', { sessionId: 'real-uuid-1' });
+  });
+
+  for (const [name, files] of [
+    ['no crew folder', {}],
+    ['a crew folder of its own', { 'crew/CURRENT_TASKS/a.md': '# a\n- [x] one\n- [ ] two\n' }],
+  ] as Array<[string, Record<string, string>]>) {
+    test(`no file is written in a repository that is not a crew project: ${name}`, async () => {
+      const h = createHarness({ 'src/a.ts': '', ...files });
+      const before = [...h.files.keys()];
+      await h.emit('session.start', { sessionId: 'sess-foreign-1' });
+      await h.emit('turn.start', {});
+      await h.emit('tool.call', { tool: 'Edit', input: { file_path: 'src/a.ts' } });
+      await h.emit('turn.complete', { durationMs: 1_000, usage: { input_tokens: 10, output_tokens: 5 } });
+      expect([...h.files.keys()]).toEqual(before);
+      expect(crewRadarState.onlineSessions).toBe(1);
+      await h.emit('session.end', { sessionId: 'sess-foreign-1' });
+      expect([...h.files.keys()]).toEqual(before);
+    });
+  }
+
+  const WORKTREE = { 'A:/wt/.git': 'gitdir: A:/main/.git/worktrees/wt\n', 'A:/main/.git/worktrees/wt/commondir': '../..\n' };
+  for (const [name, start, files, roots] of [
+    ['subfolder of a project', '/p/backend', { '/p/crew/CLAUDE_CONTEXT/x': '', '/p/.git/HEAD': '' }, ['/p', '/p']],
+    ['worktree without crew/', 'A:/wt', { ...WORKTREE, 'A:/main/crew/CLAUDE_CONTEXT/x': '' }, ['A:/wt', 'A:/main']],
+    ['its subfolder', 'A:/wt/backend', { ...WORKTREE, 'A:/main/crew/CLAUDE_CONTEXT/x': '' }, ['A:/wt', 'A:/main']],
+    ['project only in the worktree', 'A:/wt', { ...WORKTREE, 'A:/wt/crew/CLAUDE_CONTEXT/x': '' }, ['A:/wt', 'A:/wt']],
+    ['project below the git root', '/p/app', { '/p/app/crew/CLAUDE_CONTEXT/x': '', '/p/.git/HEAD': '' }, ['/p/app', '/p/app']],
+    ['project above the git root', '/p/lib', { '/p/crew/CLAUDE_CONTEXT/x': '', '/p/lib/.git/HEAD': '' }, ['/p/lib', '/p/lib']],
+    ['no project', '/p/backend', { '/p/.git/HEAD': '' }, ['/p/backend', '/p/backend']],
+  ] as Array<[string, string, Record<string, string>, [string, string]]>) {
+    test(`roots of the session, as crew_hook.py finds them: ${name}`, async () => {
+      const h = createHarness(files);
+      (h.api.env as { get: unknown }).get = (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? start : undefined);
+      await h.emit('session.start', { sessionId: 'sess-roots-1' });
+      expect([crewRuntimeState.projectRoot, crewRuntimeState.mainRoot]).toEqual(roots);
+      const project = `${roots[1]}/crew/CLAUDE_CONTEXT/x` in files;
+      expect([...h.files.keys()].filter((f) => f.includes('/.claude/'))).toEqual(
+        project ? [`${roots[1]}/.claude/crew-sessions.lock`] : [],
+      );
+      await h.emit('session.end', { sessionId: 'sess-roots-1' });
+    });
+  }
+
+  test('the batch mods read the project of a session started in its subfolder, from the start', async () => {
+    const h = createHarness({ '/p/crew/CLAUDE_CONTEXT/x': '', '/p/.git/HEAD': '' });
+    (h.api.env as { get: unknown }).get = (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? '/p/backend' : undefined);
+    await h.emit('session.start', { sessionId: 'sess-sub-1' });
+    expect(batchProgressState.hasCrewScaffold).toBe(true);
+    await h.emit('session.end', { sessionId: 'sess-sub-1' });
+  });
+
+  test('two sessions started in a subfolder see that they edit the same file', async () => {
+    const h = createHarness({ '/p/crew/CLAUDE_CONTEXT/x': '', '/p/.git/HEAD': '' });
+    (h.api.env as { get: unknown }).get = (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? '/p/backend' : undefined);
+    await h.emit('session.start', { sessionId: 'sess-first-1' });
+    await h.emit('tool.call', { tool: 'Edit', input: { file_path: '/p/backend/a.ts' } });
+    crewRuntimeState.sessionId = 'sess-second-2';
+    await h.emit('tool.call', { tool: 'Edit', input: { file_path: '/p/backend/a.ts' } });
+    expect(h.toasts.length).toBe(1);
+    fileLockMonitorState.alerts = [];
   });
 
   test('radar: TODO tasks listed in crew_ignored.json leave 📋 and move to 👤', async () => {
@@ -947,7 +1007,7 @@ describe('crew-mates 10 Zero-Token Mods suite', () => {
   });
 
   test("engine async env ($.env.get returns a promise): projectRoot stays a string", async () => {
-    const h = createHarness();
+    const h = createHarness({ '/proj/crew/CLAUDE_CONTEXT/AGENTS.md': '' });
     (h.api.env as { get: unknown }).get = async (k: string) => (k === 'CLAUDE_PROJECT_DIR' ? '/proj' : undefined);
     await h.emit('session.start', { sessionId: 'sess-env-1', cwd: '/proj' });
     expect(crewRuntimeState.projectRoot).toBe('/proj');
