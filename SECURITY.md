@@ -69,8 +69,8 @@ folder, if you use `heavy run`: `~/.crew-mates/heavy.db` (which command holds th
 lock). No command deletes these three; you can.
 
 **Inspect, trim, delete.** From the project folder. These lines are for a manual clone;
-with the plugin, replace `crew/crew_tools.py` with the full path given in the README's
-[Troubleshooting](./README.md#-troubleshooting). Up to version 1.11.0, set
+with the plugin, replace `crew/crew_tools.py` with the full path given in the reference,
+[Troubleshooting](./docs/reference.md#troubleshooting). Up to version 1.11.0, set
 `CLAUDE_PROJECT_DIR` as shown there, or they work on the plugin's own folder:
 
 ```bash
