@@ -80,7 +80,7 @@ Zones are in `crew/CLAUDE_BATCH.md`. No two V2 batches overlap (checked). One se
 | planner | better grouping, one heavy run at a time | batch functions | 01 merged | 28, 29 closed | random schedules without conflict | commands are optional | medium |
 | release | delivery | whole program | see 30 | 33 closed | end-to-end tests | previous version | medium |
 
-Sharing between batches: `docs/v2/changelog.d/` is outside every zone on purpose (one file per task).
+Sharing between batches: `docs/v2/changelog.d/` (merged and deleted in 1.12.0) was outside every zone on purpose (one file per task).
 `v2-crewlib-package` must be merged before any batch that adds a module, otherwise mirrors are not generated.
 
 ## 4. Sessions
@@ -116,47 +116,49 @@ before `v2-heavy-run-lock` exists. The assignment is indicative: `/crew-start` p
 
 ## 6. Coverage of the brief
 
-| Requested | Answer |
-|---|---|
-| **A** Token classes, tool calls and sizes, agents, durations, compactions, context growth | 09 |
-| **A** Per task: retries, reopening, first-pass, regressions, validation coverage | 14, 16, 12 |
-| **A** Repeated reads and investigations, cross-session duplication | 09, 13, 12 |
-| **A** Baseline, benchmark, cold and warm cache, trace replay, overhead | 10, 11, 31 |
-| **B** Incremental index, symbols, imports, tests, Git history, branches, worktrees, dirty files | 19 |
-| **B** Ranking, manifest, budget, confidence, manual override, fallback | 20 |
-| **B** Proof of relevance | 21 |
-| **B** API producers/consumers, semantic relations | Partly: imports and co-change (19). Cross-language API links rejected: not reliable without language-specific analysis |
-| **B** Tree-sitter, embeddings | Rejected (D5) |
-| **C** Entries, metadata, staleness, conflicts, precedence, concurrency, archive, deletion | 22 |
-| **C** Selective retrieval at start, contribution at closure | 27, 26 |
-| **D** Task discovery, counts, dependencies, batch status, diff statistics | Exists: `next-task`, `count`, `status`, `lint`, `close` |
-| **D** Output reduction: tests, build, lint, types | 06, conditional |
-| **D** Checklist validation, evidence collection | 16 |
-| **D** Coverage summaries, choice of relevant tests | Partly: test links (19) shown in the file list (20). No automatic choice: a wrong one would hide a regression |
-| **E** Advice, overrides, escalation, fallback, no model call to route | 18; persona effort 24 |
-| **E** Switching the session's model | Rejected (D7) |
-| **E** Historical success rates | I2, parked |
-| **F** Profiles, statuses, evidence, implemented versus verified | 16, 26 |
-| **G** R0-R4, content signals, project risk zones | 15 |
-| **G** Independent first opinion, targeted re-review, findings with evidence | 25 |
-| **H** Detection rules | 13 |
-| **H** Failure memory | 22 (`failed-approach`), 23 |
-| **H** Warnings during work | I1, parked |
-| **I** Affinity, critical path, sessions, memory | 28 |
-| **I** Cycle detection, zone locks, stale locks, worktrees | Exists: `lint`, `LocksMutex`, `purge_stale_locks`, `start` |
-| **I** Shared heavy tests, reuse of evidence | 29 |
-| **I** Symbol-level overlap | Rejected: finer locks would weaken a protection that works |
-| **J** Checkpoint, freshness, branch mismatch, recovery | 23 |
-| **J** Hooks, continue/compact/restart advice | 17, 27 |
-| **K** Report, advice, command | 12, 07 |
-| **L** Statistical learning | I2, parked |
-| **M** Agent audit, report contracts, activation criteria | 24 |
-| **M** Skill loading, reference files, handoff information | 26, 27 |
-| **N** Storage, schema, corruption, retention, purge | 02 |
-| **N** Privacy | common rule 7; tests in 02, 09, 19, 22, 23 |
-| **N** Upgrade, uninstall, old versions | 01, 31, 33 |
-| **O** Settings, diagnostics, documentation | 03, 32 |
-| **O** Named profiles | Rejected (D13) |
-| Defects found by the audit (metrics, cache timer), early release | 04, 05, 30 |
-| Capability verification | `CAPABILITY_MATRIX.md`, 08 |
-| Optimization targets and counter-metrics | `BASELINE_AND_BENCHMARK_PLAN.md` § 4 |
+Numbers are those of § 1. Last column checked on 2027-01-01, before the release.
+
+| Requested | Answer | In 1.12.0 |
+|---|---|---|
+| **A** Token classes, tool calls and sizes, agents, durations, compactions, context growth | 09 | Delivered: `telemetry import`, `telemetry summary` |
+| **A** Per task: retries, reopening, first-pass, regressions, validation coverage | 14, 16, 12 | Delivered: `events`, `contracts`, `efficiency`. Validation is known 14 days after a closure |
+| **A** Repeated reads and investigations, cross-session duplication | 09, 13, 12 | Delivered: `loops`, `telemetry snapshot`. Reads shared between worktrees are a floor |
+| **A** Baseline, benchmark, cold and warm cache, trace replay, overhead | 10, 11, 31 | Delivered: `baseline/`, `scripts/dev/bench/`, `e2e-results.md` |
+| **B** Incremental index, symbols, imports, tests, Git history, branches, worktrees, dirty files | 19 | Delivered: `index update` |
+| **B** Ranking, manifest, budget, confidence, manual override, fallback | 20 | Delivered as a command to run by hand: `context`. Not used by `/crew-start`: no-go, `context-recall.md` |
+| **B** Proof of relevance | 21 | Delivered: measured on 100 commits, decision no-go, `context-recall.md` |
+| **B** API producers/consumers, semantic relations | Partly: imports and co-change (19). Cross-language API links rejected: not reliable without language-specific analysis | Delivered for imports and co-change; rejected for the rest (reason opposite) |
+| **B** Tree-sitter, embeddings | Rejected (D5) | Rejected, documented: D5 |
+| **C** Entries, metadata, staleness, conflicts, precedence, concurrency, archive, deletion | 22 | Delivered: `knowledge`, `crew/KNOWLEDGE/` |
+| **C** Selective retrieval at start, contribution at closure | 27, 26 | Delivered: `brief` at start, one question at closure |
+| **D** Task discovery, counts, dependencies, batch status, diff statistics | Exists: `next-task`, `count`, `status`, `lint`, `close` | Existed before V2, kept |
+| **D** Output reduction: tests, build, lint, types | 06, conditional | No-go, documented: `spikes/output-digest-decision.md` |
+| **D** Checklist validation, evidence collection | 16 | Delivered: `contracts check`, `close --phase pre` |
+| **D** Coverage summaries, choice of relevant tests | Partly: test links (19) shown in the file list (20). No automatic choice: a wrong one would hide a regression | Delivered for test links; rejected for the automatic choice (reason opposite) |
+| **E** Advice, overrides, escalation, fallback, no model call to route | 18; persona effort 24 | Delivered: `route advise`, `route` in `start`, `review_model` at closure |
+| **E** Switching the session's model | Rejected (D7) | Rejected, documented: D7 |
+| **E** Historical success rates | I2, parked | Parked: waits for 60 closed tasks with evidence, 3 groups of 8 at least |
+| **F** Profiles, statuses, evidence, implemented versus verified | 16, 26 | Delivered: `contracts`, `Profile:`, `## Evidence`, two history lines |
+| **G** R0-R4, content signals, project risk zones | 15 | Delivered: `risk`, `risk_reasons` at closure |
+| **G** Independent first opinion, targeted re-review, findings with evidence | 25 | Delivered: `/crew-close-task`, `reviewer` |
+| **H** Detection rules | 13 | Delivered: `loops`, after the fact |
+| **H** Failure memory | 22 (`failed-approach`), 23 | Delivered: category `failed-approach`, checkpoint notes |
+| **H** Warnings during work | I1, parked | Parked: waits for loops above 3% of tokens; none found so far, `e2e-results.md` § 3 |
+| **I** Affinity, critical path, sessions, memory | 28 | Delivered: `plan` |
+| **I** Cycle detection, zone locks, stale locks, worktrees | Exists: `lint`, `LocksMutex`, `purge_stale_locks`, `start` | Existed before V2, kept; locks made safer in 1.12.0 |
+| **I** Shared heavy tests, reuse of evidence | 29 | Delivered: `heavy run`, `heavy last` |
+| **I** Symbol-level overlap | Rejected: finer locks would weaken a protection that works | Rejected, documented opposite |
+| **J** Checkpoint, freshness, branch mismatch, recovery | 23 | Delivered: `checkpoint save`, `show` |
+| **J** Hooks, continue/compact/restart advice | 17, 27 | Delivered: `PreCompact`, 150k warning, session digest |
+| **K** Report, advice, command | 12, 07 | Delivered: `efficiency`, `/crew-efficiency` |
+| **L** Statistical learning | I2, parked | Parked: waits for 60 closed tasks with evidence, 3 groups of 8 at least |
+| **M** Agent audit, report contracts, activation criteria | 24 | Delivered: the 8 agents |
+| **M** Skill loading, reference files, handoff information | 26, 27 | Delivered: `/crew-close-task` and its `references/`, `/crew-start` |
+| **N** Storage, schema, corruption, retention, purge | 02 | Delivered: `store info`, `prune`, `purge` |
+| **N** Privacy | common rule 7; tests in 02, 09, 19, 22, 23 | Delivered: tests, `SECURITY.md` |
+| **N** Upgrade, uninstall, old versions | 01, 31, 33 | Delivered: tests against 1.9.0, rollback in `docs/reference.md` |
+| **O** Settings, diagnostics, documentation | 03, 32 | Delivered: two settings in use, `doctor`, `docs/reference.md`. Two others have no effect (no-go 06 and 21) |
+| **O** Named profiles | Rejected (D13) | Rejected, documented: D13 |
+| Defects found by the audit (metrics, cache timer), early release | 04, 05, 30 | Delivered: 1.10.0 |
+| Capability verification | `CAPABILITY_MATRIX.md`, 08 | Delivered: `spikes/live-capabilities.md` |
+| Optimization targets and counter-metrics | `BASELINE_AND_BENCHMARK_PLAN.md` § 4 | Targets and measures delivered; **results missing**: not enough comparable tasks, `e2e-results.md` § 3 |

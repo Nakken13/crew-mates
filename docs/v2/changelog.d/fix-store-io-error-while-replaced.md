@@ -1,1 +1,0 @@
-- **Fix: opening the local store while another session replaces it** — on Linux and macOS, when a corrupt `crew/.local/crew.db` had just been renamed, a session that was opening it could get `local store unavailable: disk I/O error` and record nothing for that call. It now opens the new database. A disk error that lasts is reported as before.

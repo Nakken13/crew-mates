@@ -121,7 +121,7 @@ An entry stores its source files with their blob ids. Changed blob → `stale`, 
 Named user profiles (Balanced, Efficiency, Quality, Critical) are **not** built: four independent keys in `CREW_CONFIG.md` cover the need (`review_floor`, `output_digest`, `context_manifest`, `telemetry`). Precedence: task line → project file → default. No key can lower a mandatory check. One new typed command only: `/crew-efficiency`.
 
 ### D14 — Changelog fragments during the program
-`CHANGELOG.md` edited by parallel batches would conflict at each rebase and make `close --phase post` abort. Each task writes `docs/v2/changelog.d/<slug>.md`; the release tasks merge the fragments under `## [Unreleased]` and delete them. Temporary exception to `AGENTS.md`, V2 only.
+`CHANGELOG.md` edited by parallel batches would conflict at each rebase and make `close --phase post` abort. Each task writes `docs/v2/changelog.d/<slug>.md`; the release tasks merge the fragments under `## [Unreleased]` and delete them. Temporary exception to `AGENTS.md`, V2 only; over since 1.12.0, entries go to `CHANGELOG.md` again.
 
 ## 3. Requested features: verdict
 
@@ -147,7 +147,7 @@ Tasks refer to these as "common rules" instead of repeating them.
 7. **Privacy:** no prompt, command, output or file content in the database; never index files matched by `.env*`, `*.pem`, `*.key`, `*secret*`, `*credential*`; nothing leaves the machine.
 8. **Labels:** every displayed figure is `measured`, `estimated`, `heuristic` or `unavailable`.
 9. **Data formats:** adding is allowed, renaming or removing is not. French aliases still work.
-10. **Changelog:** a fragment `docs/v2/changelog.d/<slug>.md` (D14). `CHANGELOG.md` and `plugin.json` belong to the release tasks.
+10. **Changelog:** a fragment `docs/v2/changelog.d/<slug>.md` (D14, over since 1.12.0). `CHANGELOG.md` and `plugin.json` belong to the release tasks.
 11. **No paid run:** no API call, no live-model benchmark without a cap given by the user.
 12. **Done** = actions ticked, `Verification` run with its output, evidence noted in `HISTORY.md`, review at the stated depth.
 

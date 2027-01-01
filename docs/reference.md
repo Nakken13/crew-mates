@@ -381,6 +381,41 @@ Then restart Claude Code and run `/crew-update` in each project. `/crew-update` 
 
 **Manual clone.** Run `git pull` in your clone, then `/crew-update` in each project (it also refreshes `crew_hook.py`, `spec_to_task_hook.py` and the local `.claude/skills/crew-*` and `.claude/agents/*` copies).
 
+### Going back to an earlier version
+
+Your tasks, history and findings stay readable: they are Markdown files that no version converts. Commit your work, close the other sessions, then:
+
+1. **Before going back:** in each project, ask Claude to run `crew_tools.py store purge --yes`, or run it yourself ([full path](#troubleshooting)). It deletes `crew/.local/`: usage figures, task events and checkpoints. 1.9.0 and earlier do not use that folder and have no command to delete it: you can leave it there if you mean to come back. 1.10.0 cannot read the usage figures of a later version, and records none until they are purged.
+2. **Plugin install:** from a regular terminal, pin the version you want by its commit.
+
+   ```bash
+   claude plugin marketplace remove crew-mates        # also uninstalls the plugin
+   claude plugin marketplace add "Nakken13/crew-mates#<commit>"
+   claude plugin install crew-mates@crew-mates
+   ```
+
+   | Version | `<commit>` |
+   |---|---|
+   | 1.11.0 | `c4a40e261c81271103b7373ca31ea6a1ed939781` |
+   | 1.10.0 | `8f748c2991ba4bca1f46bd70eedeac63b7340170` |
+   | 1.9.0 | `0d554acb4c6916c8969efe70aedd22384d264a58` |
+
+   **Manual clone:** `git checkout <commit>` in your clone, then `/crew-update` in each project.
+
+   > [!WARNING]
+   > `/crew-update` of 1.10.0 and earlier can replace your `CLAUDE.md`, `AGENTS.md`, `PRODUCT.md`, `CONTRIBUTING.md`, `SECURITY.md` and `check_placeholders.py` with those of crew-mates. Commit them first, answer **no** if it offers to "seed" the baseline, and keep your version of each. With the plugin, you do not need `/crew-update` to go back.
+3. Restart Claude Code and check with `/crew-version`.
+
+To return to the latest version, run the same three commands without `#<commit>`. Manual clone: `git checkout main`, `git pull`, then `/crew-update`.
+
+| What the newer version left | In 1.9.0 |
+|---|---|
+| `crew/KNOWLEDGE/` | Ignored. The entries stay there as plain Markdown, in Git if you committed them. |
+| `Risk:`, `Profile:`, `Context:` lines and `## Evidence` in a task | Ignored and kept as they are. They no longer change the review, and nothing stops a closure any more. |
+| `review_floor`, `telemetry` in `CREW_CONFIG.md` | Ignored. |
+| `crew/crewlib/`, `crew/crew_tools.py`, `references/` in `.claude/skills/crew-close-task/` and `component-libraries/` (manual clone) | Not used; you can delete them. |
+| `~/.crew-mates/heavy.db`, if you used `heavy run` | Not used; you can delete it. |
+
 ### English file names (older projects)
 
 Early versions used French names. They are all still **read**, so nothing breaks, but new projects get `HISTORY.md`, `HISTORY_ARCHIVE.md`, `TASK_CHANGELOG.md`, `LIFECYCLE.md`, a `## Unsorted` section in `CLAUDE_BATCH.md`, and `Level:` / `Risky zones:` in `TESTS_POLICY.md`. To move an existing project over (optional, per project):

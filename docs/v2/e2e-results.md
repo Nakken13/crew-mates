@@ -73,7 +73,7 @@ Benchmark against `baseline/bench.json`, same machine label: no problem reported
 was not recorded for either run.
 
 End-to-end tests, 15 passed and 4 expected failures on each: Windows 11 with Python 3.11, 49 s in two halves run side by side (77 s
-and 115 s in one go for the two versions before); Linux (Kali in WSL) with Python 3.13, 30 s. **The CI itself has not run yet.**
+and 115 s in one go for the two versions before); Linux (Kali in WSL) with Python 3.13, 30 s. **The CI itself had not run yet.**
 
 ### Estimated (rules that can be wrong)
 
@@ -82,6 +82,9 @@ and 115 s in one go for the two versions before); Linux (Kali in WSL) with Pytho
 | Reviewer runs per closure | 2.9 (15 closures) | 2.2 (32 closures) |
 | Test, build and lint output, share of tool output in main sessions | 3.2% (931 calls) | 6.3% (1533 calls) |
 | Commands repeated without an edit between them, main sessions | 2 of 698 | 3 of 1265 |
+
+Work going round in circles (`loops`, 2026-12-23, about 520 sessions of all local projects): none found. Read in the widest way, 0.3% of the
+tokens here, and 1.2% in a project of 2 sessions.
 
 ### Unknown
 
@@ -93,7 +96,21 @@ and 115 s in one go for the two versions before); Linux (Kali in WSL) with Pytho
 - Reopenings and regressions: a closed task counts as validated after 14 days, so not before 2027-01-06.
 - Other projects: only this repository is measured.
 
-## 4. Reproduce
+## 4. Release 1.12.0
+
+Date: 2027-01-01. Windows 11, Python 3.11, Claude Code 2.1.358, each install in a Claude configuration of its own. No model was called.
+
+| Check | Result |
+|---|---|
+| Install from a local folder | passes; 1.9.0 is updated to 1.12.0 by `claude plugin update` |
+| Back to 1.9.0 with the commands of [the reference](../reference.md#going-back-to-an-earlier-version) | passes, from 1.11.0 on GitHub |
+| 1.9.0 on a project that holds V2 data (knowledge entry, `Risk:`, `Profile:`, `Context:`, `## Evidence`, settings) | passes: tasks and history readable, work started and closed (`test_going_back_to_1_9_0_with_v2_data`) |
+| Installed package, project made from the template and project made by 1.9.0: `status`, `count`, one task from start to closure, `efficiency` | passes, by calling its scripts as the commands do |
+| CI on `main` at `c4a40e2`, before the last four commits and this release: Linux and Windows, Python 3.11 and 3.13, mods | passes |
+
+**Not run:** a real Claude session with this version: `/crew-init`, the `/crew-*` commands typed in the interface, a closure led by the model.
+
+## 5. Reproduce
 
 ```bash
 python -m pytest scripts/dev/test_v2_e2e.py -q                                        # needs the full Git history

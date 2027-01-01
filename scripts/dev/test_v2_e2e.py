@@ -410,6 +410,47 @@ def test_upgrade_of_a_project_made_by_1_9_0(tmp_path, v190, layout):
     assert [name for name in DOCUMENTS if (old.root / name).read_bytes() != before[name]] == []
 
 
+def test_going_back_to_1_9_0_with_v2_data(world, v190):
+    """The rollback of docs/reference.md: purge, then 1.9.0 on a project that holds the optional lines and folders of V2."""
+    optional = ["Zone : `docs/`", "Risk: R3 · Profile: docs", "Context: `src/parser.py`", "", "## Evidence", "- tests-pass: PASS — 3 passed"]
+    _write(world.root / "crew" / "TODO" / "write-guide.md", _task("Write the user guide", *optional))
+    settings = world.root / "crew" / "CLAUDE_CONTEXT" / "CREW_CONFIG.md"
+    text = settings.read_text(encoding="utf-8")
+    assert "review_floor : quick" in text and "telemetry : on" in text
+    _write(settings, text.replace("review_floor : quick", "review_floor : standard"))
+    entry = {"category": "rule", "body": "Dates are in UTC.", "sources": ["src/parser.py"]}
+    assert world.tool("knowledge", "add", "-", stdin=json.dumps(entry))["ok"]
+    _commit(world.root, "V2 data")
+    tree = pathlib.Path(world.hook("start", TASK)["worktree"])
+    assert world.tool("checkpoint", "save", TASK)["ok"]
+    _close_files(tree, TASK, "Implementation: complete\nVerification: 3 passed\n")
+    _commit(tree, "work")
+    assert world.hook("close", TASK, "--phase", "post")["integrated"]
+    world.event("Stop")
+    assert world.tool("store", "purge", "--yes")["ok"] and not (world.root / "crew" / ".local").exists()
+    before = _user_data(world.root)
+    assert any("KNOWLEDGE/" in rel for rel in before)
+
+    back = World(world.base, v190 / "scripts")
+    assert back.hook("next-task")["task"] == "write-guide.md"
+    assert back.hook("lint")["errors"] == []
+    started = back.hook("start", "write-guide", session="session-b")
+    assert started["ok"]
+    tree = pathlib.Path(started["worktree"])
+    task = tree / "crew" / "CURRENT_TASKS" / "write-guide.md"
+    assert task.read_text(encoding="utf-8") == _task("Write the user guide", *optional)
+    facts = back.hook("close", "write-guide", "--phase", "pre", session="session-b", root=tree)
+    assert facts["size"] == "quick" and "risk" not in facts and "evidence" not in facts  # `Risk: R3` says nothing to 1.9.0
+    _close_files(tree, "write-guide")
+    _commit(tree, "guide")
+    assert back.hook("close", "write-guide", "--phase", "post", session="session-b")["integrated"]
+    assert back.event("Stop", "session-b").returncode == 0 and back.locks() == {}
+    after = _user_data(world.root)
+    history = after["crew/CLAUDE_CONTEXT/HISTORY.md"].decode("utf-8")
+    assert f"## {TASK} — " in history and "Verification: 3 passed" in history and "## write-guide — " in history
+    assert [rel for rel in before if "KNOWLEDGE/" in rel and after.get(rel) != before[rel]] == []
+
+
 def test_an_update_after_seeding_keeps_the_documents_of_the_project(world):
     texts = {name: f"# My project\nMy own {name}\n" for name in DOCUMENTS}
     for name, text in texts.items():
