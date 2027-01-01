@@ -66,6 +66,6 @@ a model used on hard tasks is not "less efficient"; report the overhead of the t
 - A second import of the same transcripts adds zero rows.
 - A transcript with an unknown shape gives "unavailable", not a wrong number.
 - Importing 100 MB takes less than 9.3 times the CPU time of decoding the same file (`json.loads` on each line, median of 3); an incremental import with
-  no new data takes less than 1 s of CPU. Measured on 2027-01-01: 3.1 to 4.4 times, that is 0.9 to 2.6 s of CPU on the CI runners and 2.1 to
+  no new data takes less than 1 s of CPU. Measured on 2027-01-01: 3.1 to 4.4 times, that is 0.9 to 2.9 s of CPU on the CI runners and 2.1 to
   4.4 s on the laptop. Not a limit in elapsed seconds: the same code took from 1 to 14 s on the CI, depending on the load of the runner.
 - A test searches the database for text planted in the fixtures and finds none.

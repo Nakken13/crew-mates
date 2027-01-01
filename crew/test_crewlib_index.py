@@ -505,7 +505,7 @@ def test_ten_thousand_files(project):
     _git(project, "update-index", "-q", "--refresh")
     tracemalloc.start()  # makes the first index slower than it is: the limit holds even so
     start = time.perf_counter()
-    out = index.update(budget=600)  # not what is tested: 41 s on a busy laptop, 16 s at most on the CI
+    out = index.update(budget=600)  # not what is tested: more than 60 s on a saturated laptop, 16 s at most on the CI
     first = time.perf_counter() - start
     peak = tracemalloc.get_traced_memory()[1]
     tracemalloc.stop()

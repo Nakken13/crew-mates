@@ -21,48 +21,6 @@ from crewlib import gitstate, store  # noqa: E402
 needs_symlink = pytest.mark.skipif(os.name == "nt", reason="creating a symlink needs a privilege on Windows")
 
 
-# --- speed: what the other tests compare the code with ------------------------
-
-def _loop():
-    counts = {}
-    for i in range(1_000_000):
-        counts[i % 1000] = counts.get(i % 1000, 0) + 1
-
-
-def _pairs():
-    names, groups = [f"t{i:03}" for i in range(350)], {}
-    near = {name: set() for name in names}
-    for i, one in enumerate(names):
-        for two in names[i + 1:]:
-            near[one].add(two)
-            near[two].add(one)
-            groups.setdefault(tuple(sorted((one, two))), []).append((one, two))
-
-
-def _read(files):
-    for path in files:
-        path.read_text(encoding="utf-8").split()
-
-
-def _cost(work, reference, rounds=3):
-    """What each call of `work` returns, and its CPU time as a multiple of the one of `reference` (median of the rounds).
-    Seconds of CPU vary by more than two on the same code, with the machine and its load. `reference` must do the same
-    kind of work (calculation, memory, files): no machine is slower for everything by the same factor."""
-    def timed(step):
-        start = time.process_time()
-        return step(), time.process_time() - start
-    results, costs, before = [], [], timed(reference)[1]
-    for _ in range(rounds):
-        out, spent = timed(work)
-        after = timed(reference)[1]
-        results.append(out)
-        costs.append(2 * spent / (before + after))
-        before = after
-    cost = statistics.median(costs)
-    print(f"cost {cost:.2f} (rounds: {', '.join(f'{c:.2f}' for c in costs)}); last: {spent:.2f} s of CPU, reference {after:.2f} s")
-    return results, cost
-
-
 def _git(cwd, *args, **kw):
     r = subprocess.run(["git", *args], cwd=str(cwd), stdin=subprocess.DEVNULL, capture_output=True, timeout=60, **kw)
     assert r.returncode == 0, r.stderr.decode("utf-8", "replace")
@@ -99,6 +57,40 @@ def repo(tmp_path):
 def _commit(root):
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "c")
+
+
+# --- speed: what the other tests compare the code with ------------------------
+
+def _loop():
+    counts = {}
+    for i in range(1_000_000):
+        counts[i % 1000] = counts.get(i % 1000, 0) + 1
+
+
+def _read(files):
+    for path in files:
+        path.read_text(encoding="utf-8").split()
+
+
+def _timed(step):
+    start = time.process_time()
+    return step(), time.process_time() - start
+
+
+def _cost(work, reference):
+    """What each call of `work` returns, and its CPU time as a multiple of the one of `reference` (median of 3).
+    Seconds of CPU vary by more than two on the same code, with the machine and its load. `reference` must do the same
+    kind of work (calculation, memory, files): no machine is slower for everything by the same factor."""
+    results, costs, before = [], [], _timed(reference)[1]
+    for _ in range(3):
+        out, spent = _timed(work)
+        after = _timed(reference)[1]
+        results.append(out)
+        costs.append(2 * spent / (before + after))
+        before = after
+    cost = statistics.median(costs)
+    print(f"cost {cost:.2f} (rounds: {', '.join(f'{c:.2f}' for c in costs)}); last: {spent:.2f} s of CPU, reference {after:.2f} s")
+    return results, cost
 
 
 # --- gitstate ---------------------------------------------------------------

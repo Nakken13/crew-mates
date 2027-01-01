@@ -373,7 +373,7 @@ def test_find_answers_quickly_with_1000_entries(repo):
     # The starts of Git are not in the CPU time: the test above counts them.
     files = 3 * sorted((repo / "crew" / "KNOWLEDGE").glob("k*.md"))
     found, cost = _cost(lambda: [len(_found("--files", "src/a.py", "--words", "parser")) for _ in range(3)], lambda: (_loop(), _read(files)))
-    assert found == 3 * [[3, 3, 3]] and cost < 3.1  # measured: 0.9 to 1.5
+    assert found == 3 * [[3, 3, 3]] and cost < 2.9  # measured: 0.9 to 1.5; three times slower: 3.0 or more
 
 
 # --- files edited by hand ---------------------------------------------------

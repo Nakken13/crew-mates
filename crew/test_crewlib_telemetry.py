@@ -13,7 +13,7 @@ import pytest
 CREW = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(CREW))
 from crewlib import commands, store, telemetry  # noqa: E402
-from test_crewlib_store import _cost  # noqa: E402
+from test_crewlib_store import _cost, _timed  # noqa: E402
 
 T0 = 1_796_000_000  # 2026-11-30
 
@@ -643,10 +643,9 @@ def test_100_mb_import_and_empty_import_are_fast(project):
         return _import()["added"]["requests"]
     added, cost = _cost(first_import, decode)
     assert added == 3 * [part * 1000]
-    start = time.process_time()
-    assert _import()["added"]["requests"] == 0
-    again = time.process_time() - start
-    # Same target in docs/v2/BASELINE_AND_BENCHMARK_PLAN.md. Measured: 3.1 to 4.4.
+    out, again = _timed(_import)
+    assert (out["added"]["requests"], out["files"]["read"]) == (0, 0)
+    # Same target, with the measures, in docs/v2/BASELINE_AND_BENCHMARK_PLAN.md.
     assert cost < 9.3 and again < 1
 
 

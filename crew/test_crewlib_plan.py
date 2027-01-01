@@ -17,7 +17,7 @@ sys.path.insert(0, str(CREW))
 import crew_hook as h  # noqa: E402
 from crewlib import plan, store  # noqa: E402
 from test_crew_hook import _batch_md, _lock, _put, _sec  # noqa: E402
-from test_crewlib_store import _cost, _loop, _pairs, _read  # noqa: E402
+from test_crewlib_store import _cost, _loop, _read  # noqa: E402
 
 GB = 1024 ** 3
 
@@ -538,13 +538,23 @@ def test_500_tasks_fast_with_a_short_report(dirs):
     assert len(r["report"].splitlines()) <= 25 and max(map(len, r["report"].splitlines())) < 600
 
 
+def _pairs():
+    names, groups = [f"t{i:03}" for i in range(350)], {}
+    near = {name: set() for name in names}
+    for i, one in enumerate(names):
+        for two in names[i + 1:]:
+            near[one].add(two)
+            near[two].add(one)
+            groups.setdefault(tuple(sorted((one, two))), []).append((one, two))
+
+
 def test_500_batches_on_the_same_file(dirs):
     for i in range(500):
         _task(dirs, f"t{i:03}", ["same/file.py"], risk=4)
     _batches(**{f"B{i}": (["same/file.py"], [f"t{i:03}"]) for i in range(500)})
     files = 2 * sorted(pathlib.Path(dirs["TODO"]).glob("t*.md"))
     (r, *_), cost = _cost(lambda: plan.plan(4), lambda: (_loop(), _pairs(), _read(files)))
-    assert cost < 7  # measured: 2.2 to 3.5
+    assert cost < 6.4  # measured: 2.2 to 3.5; three times slower: 6.5 or more
     assert r["grouping_total"] == 500 * 499 // 2 and len(r["grouping"]) == plan.MAX_GROUPS
 
 
