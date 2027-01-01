@@ -51,5 +51,8 @@ exit /b 0
 
 :fail
 REM Double-click: keep the window open so the error can be read.
-echo %cmdcmdline% | "%SystemRoot%\System32\find.exe" /i "/c" >nul && pause
+REM Delayed expansion: the path in cmdcmdline is never parsed as a command.
+setlocal EnableDelayedExpansion
+set "CCL=!cmdcmdline!"
+if /i not "!CCL:/c=!"=="!CCL!" pause
 exit /b 0
